@@ -1298,4 +1298,161 @@ def test_pattern_replay_handles_empty_and_corrupt_benchmark_rows(tmp_path):
     dumps_strict_json(rep)
 
 
+def test_patterns_scrub_scalar_tags_na_meta_and_reject_bool_indices(tmp_path):
+    from alphasift.patterns import extract_mini_kline_bars
+
+    scalar_tags_yaml = tmp_path / "scalar_pattern.yaml"
+    scalar_tags_yaml.write_text(
+        "name: .nan\n"
+        "display_name: .nan\n"
+        "family: breakout\n"
+        "version: .nan\n"
+        "description: '  N/A  '\n"
+        "mode: direct\n"
+        "market_scope: [cn]\n"
+        "aligned_strategy: .nan\n"
+        "tags: 'breakout, trend, breakout, N/A'\n"
+        "conditions:\n"
+        "  - feature: body_atr\n"
+        "    min: 1.0\n",
+        encoding="utf-8",
+    )
+    spec = load_pattern(scalar_tags_yaml)
+    assert spec.name == "scalar_pattern"
+    assert spec.display_name == "scalar_pattern"
+    assert spec.version == "1.0"
+    assert spec.description == ""
+    assert spec.aligned_strategy is None
+    assert spec.tags == ("breakout", "trend")
+
+    bad_tags_yaml = tmp_path / "bad_tags.yaml"
+    bad_tags_yaml.write_text(
+        "name: bad_tags\n"
+        "display_name: Bad Tags\n"
+        "family: breakout\n"
+        "mode: direct\n"
+        "market_scope: [cn]\n"
+        "tags: 123\n"
+        "conditions:\n"
+        "  - feature: body_atr\n"
+        "    min: 1.0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="tags"):
+        load_pattern(bad_tags_yaml)
+
+    dates = _dates(25)
+    pack = _make_ohlcv_pack(
+        {"600000": _flat_bars(25), "600519": _flat_bars(25)},
+        dates=dates,
+    )
+    pack.meta["name"] = ["nan", " 贵州茅台 "]
+    pack.meta["industry"] = ["-", "N/A"]
+    with pytest.raises(TypeError, match="bool"):
+        build_pattern_context(pack, end_index=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="bool"):
+        scan_patterns(pack, patterns=["single_yang_hold"], as_of_index=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="bool"):
+        extract_mini_kline_bars(pack, ["600000"], as_of_index=False)  # type: ignore[arg-type]
+
+    ctx = build_pattern_context(pack)
+    assert list(ctx.names) == ["", "贵州茅台"]
+    assert list(ctx.industries) == ["", ""]
+
+    scan = scan_patterns(pack, patterns="single_yang_hold, single_yang_hold")  # type: ignore[arg-type]
+    assert scan.patterns_evaluated == ["single_yang_hold"]
+
+    bars = extract_mini_kline_bars(pack, "600519", bars=5)  # type: ignore[arg-type]
+    assert list(bars.keys()) == ["600519"]
+    assert len(bars["600519"]) == 5
+
+
+def test_pattern_replay_guards_scalar_patterns_horizons_bool_bh_duplicate_benchmark_and_markdown(
+    tmp_path,
+):
+    from alphasift.jsonutil import dumps_strict_json
+    from alphasift.pattern_replay import (
+        _benjamini_hochberg_q_values,
+        _normalize_regime_filter,
+        load_cn_benchmark,
+        render_replay_markdown,
+        replay_patterns,
+    )
+
+    assert _benjamini_hochberg_q_values([True, float("nan"), 0.02, -0.5]) == [
+        None,
+        None,
+        0.02,
+        0.0,
+    ]
+    with pytest.raises(ValueError, match="allowed_regimes"):
+        _normalize_regime_filter(allowed_regimes=True)  # type: ignore[arg-type]
+
+    dates = _dates(80)
+    dup_csv = tmp_path / "dup_bench.csv"
+    lines = ["date,open,close,open"]
+    for d in dates:
+        lines.append(f"{d},3000.0,3010.0,2999.0")
+    dup_csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    bench_df = load_cn_benchmark(dup_csv)
+    assert len(bench_df) == 80
+    assert list(bench_df.columns) == ["date", "open", "close"]
+
+    pack = _make_ohlcv_pack(
+        {"600000": _flat_bars(80), "600519": _flat_bars(80)},
+        dates=dates,
+    )
+    rep = replay_patterns(
+        pack,
+        patterns="single_yang_hold, single_yang_hold",  # type: ignore[arg-type]
+        benchmark_df=bench_df,
+        horizons="5, 10",  # type: ignore[arg-type]
+        warmup_days=60,
+    )
+    assert len(rep["patterns"]) == 1
+    assert "t5" in rep["patterns"][0]["horizons"]
+    assert "t10" in rep["patterns"][0]["horizons"]
+    dumps_strict_json(rep)
+
+    rep["cost_bps"] = float("nan")
+    rep["graduation_rule"]["net_cost_bps"] = None
+    rep["patterns"][0]["untradable_share_pct"] = None
+    rep["regime_distribution"] = {}
+    md = render_replay_markdown(rep)
+    assert "# A 股形态 250 日 next_open 回放报告" in md
+
+
+def test_replay_patterns_script_guards_blank_paths_csv_patterns_and_pack_errors(tmp_path, monkeypatch):
+    import scripts.replay_patterns as replay_script
+
+    dates = _dates(80)
+    pack = _make_ohlcv_pack({"600000": _flat_bars(80)}, dates=dates)
+    pdir = tmp_path / "pack"
+    save_pack(pdir, pack)
+
+    bench_calls = []
+
+    def fake_load_benchmark(csv_path=None, *, lookback_days=320):
+        bench_calls.append(csv_path)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(replay_script, "load_cn_benchmark", fake_load_benchmark)
+
+    rc = replay_script.main([
+        "--pack-dir", str(pdir),
+        "--benchmark-csv", "   ",
+        "--pattern", "single_yang_hold, single_yang_hold",
+        "--output-json", "   ",
+        "--output-md", "   ",
+    ])
+    assert rc == 0
+    assert bench_calls == [None]
+
+    with pytest.raises(SystemExit) as exc_info:
+        replay_script.main(["--pack-dir", str(tmp_path / "missing_pack")])
+    assert exc_info.value.code == 2
+
+
+
+
 

@@ -2,14 +2,46 @@
 
 ## [Unreleased]
 
+## v0.5.0 (2026-12-09)
+
+- **Security (Workbench HTTP API DNS Rebinding & Path Disclosure Fix — PR #83, reported by `Redheart9724`)**：
+  - 在 `alphasift/server.py` 全部 `GET`/`HEAD`/`POST` 路由统一启用严格 `Host` 头白名单校验（默认仅放行 `127.0.0.1`、`localhost`、`[::1]`，拦截 DNS Rebinding 及未授权局域网 Host 请求返回 `403 forbidden_host`；反向代理场景可通过 `ALPHASIFT_ALLOWED_HOSTS` 显式放行）。
+  - 将 `Origin` 校验扩展至全部 `GET`/`HEAD`/`POST` 路由（跨源或 `Origin: null` 返回 `403 forbidden_origin`），并统一响应 `Vary: Origin`（根路径 `Vary: Accept, Origin`）。
+  - 新增可选 `ALPHASIFT_API_TOKEN` 鉴权（支持 `Authorization: Bearer` 与 `X-AlphaSift-Token`，常量时间校验，覆盖 `/health` 之外全部端点）。
+  - 在 HTTP API 边界脱敏宿主机绝对路径（`/runs`、`/report`、`/overview`、`/doctor/*`、`/strategy-readiness`、`/api/screen` 中的 `saved_path` / `path` / `report_path` / 目录路径与 `404 run_not_found` 错误信息不再暴露宿主机绝对路径）。
+- **单股三维诊断与可视化策略调参器（`alphasift check` / `GET /diagnose` / 15 工具 MCP / Workbench UI）**：
+  - 新增 `alphasift/diagnose.py`、`alphasift check` CLI、`GET /diagnose` 与第 15 个 MCP 只读工具 `alphasift_diagnose_stock`，并在本地 `alphasift ui` 工作台内置单股诊断抽屉。
+  - 新增可视化策略参数调参面板、实时硬筛选淘汰漏斗（`filter_waterfall`）与一键导出自定义策略 YAML（`apply_strategy_overrides` / `strategy_to_yaml`）。
+- **公开实盘看板严格同日配对口径修复**：
+  - 修复 `scripts/track_record_page.html` 中 `buildAiVsRulesZones` 的跨期非配对减法问题，严格仅读取 `track_comparison` 同日配对窗口，同日配对不足 10 日时隐藏胜负差值并展示中性进度徽章；同步校准三语文档中的最新 5,582 股 250 日实证数据与 15 工具 MCP 计数。
+
+## v0.4.0 (2026-12-05)
+
+- **公开看板三大高转化与留存交互特性（`https://alphasift.zhulinsen.tech/`）**：
+  - **纯前端战报分享图卡（`#btn-export-card` + `#share-modal`）**：零后端实时生成 `1200×675` 实盘战报 PNG（含 A 股盘面情绪宽度、T+N 领跑策略与诚实落后项），支持一键下载 PNG 与复制中/英/日 Markdown 战报摘要。
+  - **本地浏览器自选星标（`localStorage` + `#watchlist-only-btn`）**：支持在最新选股与按日回看列表中星标收藏股票代码、自动统计今日命中数、一键仅看自选并高亮命中行。
+  - **「AI 领跑区 vs 规则占优区」实时策略超额对照条（`#ai-zone-strip`）**：在「规则榜 vs AI 榜」模块顶部并排可视化所有双轨策略的 T+N 实时超额分化，点击任意卡片直接下钻策略明细。
+- **MCP 2024-11-05 预设投研 Prompt 工作流（`prompts/list` & `prompts/get`）**：
+  - `alphasift mcp` 升级至 **`14` 只读工具 + `4` 资源 + `4` 预设投研 Prompt**（`cn_post_close_audit`、`pattern_walk_forward_check`、`rules_vs_ai_attribution`、`global_market_screen`），面向 Antigravity、Claude Code、Cursor、Codex 与 OpenClaw 提供零交易边界的开箱研究工作流，并对所有参数执行严格类型与安全校验。
+- **全链路防御性与边界鲁棒性加固（64 次提交累计）**：
+  - 完成 `daily_brief`、`market_regime`、`workbench_ui`、`track_record`（含 `track_record_page.html`）、`daily_report` 及 HTML、`pack_features`、`market_digest`、`context`、`valuation_kr`、`snapshots`、`store`、`post_analysis`、`cards`/`overview`、`market_news`、`mcp` 等全栈模块的布尔/非有限数/畸形载荷防崩与严格 RFC 8259 JSON 校验加固。
+  - 全量单元测试扩展至 **846+ 项通过**，同步更新 `server.json` 与 `SKILL.md` / `.github/skills/alphasift/SKILL.md` 镜像。
+
+## v0.3.2 (2026-11-28)
+
 - **Purged Walk-Forward 时间边界严格隔离与回放联动**：
   - 按每条样本 `exit_date` 执行严格 Walk-Forward 截断，禁止未闭合前瞻窗口或同批退出前样本泄漏至 `H1` 实证标签与联合 OOS 评估。
   - 公开看板、盘后 HTML/Markdown 日报与 `alphasift-workbench` 同步暴露样本外时间边界、待验证标签标记与 `250D Purged Replay` 回放审计表。
-- **MCP 能力扩展至 14 个只读工具与 4 个只读资源**：
+- **MCP 能力扩展至 14 个只读工具与 4 个只读资源，新增官方 MCP Registry 清单**：
   - 新增 `alphasift_markets` 工具与 `alphasift://markets` 资源，覆盖 7 个多市场目录配置与时区/基准指数查询；保持零交易、零外部下单边界。
-- **HTTP `/serve`、CLI 与 Workbench UI 完善**：
+  - 新增根目录 `server.json` 清单与 PyPI `mcp-name: io.github.ZhuLinsen/alphasift` 归属校验标记，同步在 `README*.md` 提供零安装 `uvx alphasift mcp` 快速启动。
+- **HTTP `/serve`、CLI、Workbench UI 与生态转换优化**：
   - HTTP 只读服务新增 `/markets`、`/patterns/replay`、`/daily-report`、`/daily-report.html` 与 `/markets-digest` 端点，并统一复用 `_json_safe(..., allow_nan=False)` 输出严格合法 RFC 8259 JSON（自动将 `NaN`/`Inf` 转为 `null`）。
   - CLI 新增 `alphasift markets` 子命令；Workbench UI 新增多市场注册表卡片与 `250D Purged Replay` 回放面板。
+  - 修复 `README.zh-CN.md` 快速开始命令，升级三语 README、公开跟踪看板与盘后 HTML 日报的 Star / GitHub Discussions 引导入口。
+- **依赖彻底精简与核心稳定性加固**：
+  - 彻底移除遗留 `LITELLM_*` 环境变量别名，全量收敛为原生轻量 `requests` OpenAI-compatible 兼容客户端。
+  - 完成核心筛选管线、结果存储、历史回溯与多源适配模块的严格 JSON 校验、非有限数（`NaN`/`Inf`）拦截与畸形输入防崩加固，全套单元测试提升至 770+ 项。
 
 ## v0.3.1 (2026-11-23)
 

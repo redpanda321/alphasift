@@ -15,18 +15,18 @@ from alphasift.snapshot import (
 )
 
 
-def test_doctor_reports_unsupported_router_yaml_without_opening_it(monkeypatch, capsys):
-    monkeypatch.setenv("LITELLM_CONFIG", "/private/removed-router.yaml")
+def test_doctor_reports_unsupported_channel_protocol(monkeypatch, capsys):
+    monkeypatch.setenv("LLM_CHANNELS", "primary")
+    monkeypatch.setenv("LLM_PRIMARY_PROTOCOL", "anthropic")
     monkeypatch.setattr(sys, "argv", ["alphasift", "doctor", "data-sources", "--no-live", "--json"])
 
     main()
 
     payload = json.loads(capsys.readouterr().out)
     assert any(
-        "Unset LITELLM_CONFIG" in note and "LLM_CHANNELS=primary,backup" in note
+        "Unsupported LLM channel protocol" in note and "LLM_<NAME>_PROTOCOL=openai" in note
         for note in payload["recommendations"]
     )
-    assert "/private/removed-router.yaml" not in json.dumps(payload)
 
 
 def test_snapshot_source_health_snapshot_reports_disabled_failures(monkeypatch):
@@ -633,3 +633,26 @@ def test_doctor_health_summary_and_ratio_scrub_nonfinite_and_bool():
         },
     ]
     json.dumps(summary, allow_nan=False)
+
+
+def test_doctor_validates_radar_trade_date_scalar_sources_and_blank_codes(tmp_path):
+    from alphasift.doctor import doctor_radar_readiness
+
+    cfg = Config(strategies_dir=Path("strategies"), data_dir=tmp_path, snapshot_source_priority=["sina"])
+    res = doctor_data_sources(
+        cfg,
+        snapshot_sources="sina, tencent, sina",  # type: ignore[arg-type]
+        daily_code="   ",
+        run_live="false",  # type: ignore[arg-type]
+    )
+    assert res.snapshot.sources == ["sina", "tencent"]
+    assert res.snapshot.status == "skipped"
+    assert res.config["daily_code"] == "000001"
+    assert res.config["live_checks"] is False
+
+    # Blank trade_date falls back to expected_trade_date; malformed trade_date raises ValueError
+    radar_blank = doctor_radar_readiness(cfg, trade_date="   ")
+    assert len(radar_blank["pack"]["expected_trade_date"]) == 10
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        doctor_radar_readiness(cfg, trade_date="2026/11/29")
+

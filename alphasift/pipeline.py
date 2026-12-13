@@ -4,6 +4,7 @@
 import logging
 import math
 import uuid
+from copy import deepcopy
 from pathlib import Path
 
 import pandas as pd
@@ -24,7 +25,7 @@ from alphasift.filter import (
 from alphasift.industry import enrich_industry_concepts
 from alphasift.lifecycle import enrich_lifecycle_features
 from alphasift.freshness import latest_completed_session
-from alphasift.models import Pick, ScreenResult
+from alphasift.models import Pick, ScreeningConfig, ScreenResult
 from alphasift.normalize import (
     normalize_code,
     safe_bool as _safe_bool,
@@ -44,7 +45,7 @@ from alphasift.pack import (
 )
 from alphasift.pack_features import compute_pack_daily_features
 from alphasift.post_analysis import normalize_post_analyzers, run_post_analyzers
-from alphasift.ranker import rank_candidates_with_metadata
+from alphasift.ranker import rank_candidates_with_metadata, rank_risk_only
 from alphasift.risk import (
     PORTFOLIO_DIVERSITY_SKIPPED_NOTE,
     apply_portfolio_overlay,
@@ -53,7 +54,7 @@ from alphasift.risk import (
 )
 from alphasift.scorer import compute_screen_scores, explain_topic_alignment, factor_score_columns
 from alphasift.snapshot import _missing_required_columns, fetch_snapshot_with_fallback
-from alphasift.strategy import load_all_strategies
+from alphasift.strategy import apply_strategy_overrides, load_all_strategies
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +69,10 @@ def screen(
     llm_context_files: list[str | Path] | None = None,
     candidate_context_files: list[str | Path] | None = None,
     collect_llm_candidate_context: bool | None = None,
+    record_risk_control: bool = False,
     candidate_context_max_candidates: int | None = None,
     candidate_context_providers: list[str] | None = None,
+    candidate_context_trade_date: str | None = None,
     industry_map_files: list[str | Path] | None = None,
     industry_provider: str | None = None,
     post_analyzers: list[str] | None = None,
@@ -84,6 +87,7 @@ def screen(
     snapshot_df: pd.DataFrame | None = None,
     allow_snapshot_refetch: bool = True,
     daily_pack: DailyPack | None = None,
+    strategy_overrides: dict[str, object] | None = None,
 ) -> ScreenResult:
     """Execute stock screening with the given strategy.
 
@@ -97,8 +101,10 @@ def screen(
         llm_context_files: Optional text files appended to LLM context.
         candidate_context_files: Optional CSV/JSON/JSONL files keyed by code with candidate-level context.
         collect_llm_candidate_context: Whether to fetch Top-K candidate news/fund-flow context for LLM.
+        record_risk_control: Save an isolated, pre-model red-flag control alongside successful AI picks.
         candidate_context_max_candidates: Max candidates to fetch external context for.
         candidate_context_providers: Optional provider names: news, fund_flow, announcement.
+        candidate_context_trade_date: Independently verified CN session date for fund flow.
         industry_map_files: Optional code->industry/concepts files used before L1/L2.
         industry_provider: Optional provider for board mapping, e.g. "akshare".
         post_analyzers: Optional L3 analyzers, e.g. ["scorecard", "dsa"].
@@ -137,26 +143,39 @@ def screen(
         available = ", ".join(strategies.keys()) or "(none)"
         raise ValueError(f"Strategy '{strategy}' not found. Available: {available}")
 
-    strat = strategies[strategy]
+    strat = apply_strategy_overrides(strategies[strategy], strategy_overrides)
     screening = strat.screening
     if market not in screening.market_scope:
         raise ValueError(
             f"Strategy '{strategy}' does not support market '{market}'. "
             f"Supported: {', '.join(screening.market_scope)}"
         )
-    output_count = max_output or screening.max_output
+    output_count = _positive_int(max_output, _positive_int(screening.max_output, 10))
     analyzer_names = normalize_post_analyzers(
         post_analyzers if post_analyzers is not None else config.post_analyzers
     )
-    if deep_analysis and "dsa" not in analyzer_names:
+    if (_safe_bool(deep_analysis) is True) and "dsa" not in analyzer_names:
         analyzer_names.append("dsa")
-    analyzer_max_picks = (
+    raw_max_picks = (
         post_analysis_max_picks
-        or deep_analysis_max_picks
+        if post_analysis_max_picks is not None
+        else deep_analysis_max_picks
+    )
+    analyzer_max_picks = (
+        (_positive_int(raw_max_picks, 0) or None)
+        if raw_max_picks is not None
+        else None
     )
     daily_needed = requires_daily_features(screening.hard_filters)
-    daily_requested = config.daily_enrich_enabled if daily_enrich is None else daily_enrich
-    daily_limit = daily_enrich_max_candidates or config.daily_enrich_max_candidates
+    daily_requested = (
+        config.daily_enrich_enabled
+        if daily_enrich is None
+        else (_safe_bool(daily_enrich) is True)
+    )
+    daily_limit = _positive_int(
+        daily_enrich_max_candidates,
+        _positive_int(config.daily_enrich_max_candidates, 20),
+    )
     snapshot_filters = without_daily_filters(screening.hard_filters) if daily_needed else screening.hard_filters
 
     lifecycle_requested = bool(screening.lifecycle_profile)
@@ -364,14 +383,7 @@ def screen(
                 daily_enrich_count = matched_count
                 if matched_count > 0:
                     daily_source_counts = {"pack": matched_count}
-                if "daily_quality_flags" in enriched.columns:
-                    for raw_flags in enriched["daily_quality_flags"]:
-                        if pd.isna(raw_flags):
-                            continue
-                        for part in str(raw_flags).replace(";", ",").replace("|", ",").split(","):
-                            flag = part.strip()
-                            if flag and flag not in {"none", "ok"}:
-                                daily_quality_flag_counts[flag] = daily_quality_flag_counts.get(flag, 0) + 1
+                daily_quality_flag_counts = _count_daily_quality_flags(enriched)
                 used_date = quote_date if (quote_date and quote_date < active_pack.trade_date) else active_pack.trade_date
                 enrich_summary = (
                     f"Daily K-line enrichment via CN pack ({used_date}) "
@@ -410,7 +422,8 @@ def screen(
                 )
                 daily_enriched = True
                 daily_errors = [str(item) for item in enriched.attrs.get("daily_errors", [])]
-                daily_enrich_count = int(enriched.attrs.get("daily_success_count", len(enriched)))
+                raw_success = enriched.attrs.get("daily_success_count", len(enriched))
+                daily_enrich_count = 0 if isinstance(raw_success, bool) else max(_safe_int(raw_success) or 0, 0)
                 daily_source_counts = dict(enriched.attrs.get("daily_source_counts", {}) or {})
                 daily_quality_flag_counts = dict(enriched.attrs.get("daily_quality_flag_counts", {}) or {})
                 daily_source_order_notes = [str(item) for item in enriched.attrs.get("daily_source_order_notes", [])]
@@ -487,14 +500,7 @@ def screen(
                 df = enriched
 
             if not df.empty and active_pack is not None and "daily_quality_flags" in df.columns:
-                daily_quality_flag_counts = {}
-                for raw_flags in df["daily_quality_flags"]:
-                    if pd.isna(raw_flags):
-                        continue
-                    for part in str(raw_flags).replace(";", ",").replace("|", ",").split(","):
-                        flag = part.strip()
-                        if flag and flag not in {"none", "ok"}:
-                            daily_quality_flag_counts[flag] = daily_quality_flag_counts.get(flag, 0) + 1
+                daily_quality_flag_counts = _count_daily_quality_flags(df)
 
     if df.empty:
         return ScreenResult(
@@ -522,15 +528,13 @@ def screen(
     # 4. Compute screen_score
     df = _sort_screened_candidates(compute_screen_scores(df, screening), screening)
 
-    # 5. Take Top K for LLM ranking
-    if use_llm:
-        top_k = min(
-            max(output_count * config.llm_candidate_multiplier, output_count),
-            config.llm_max_candidates,
-            len(df),
-        )
-    else:
-        top_k = min(output_count, len(df))
+    # 5. Keep the same candidate pool for rule and AI tracks. Portfolio
+    # overlays may replace a top pick with a later candidate in either track.
+    top_k = min(
+        max(output_count * config.llm_candidate_multiplier, output_count),
+        config.llm_max_candidates,
+        len(df),
+    )
     df_top = df.head(top_k)
 
     # 6. Build Pick list
@@ -541,6 +545,7 @@ def screen(
     degradation.extend(apply_dsa_provider_context(picks, context))
 
     # 7. L2 LLM ranking
+    risk_control = {}
     llm_ranked = False
     llm_market_view = ""
     llm_selection_logic = ""
@@ -581,6 +586,7 @@ def screen(
                 ),
                 cache_ttl_hours=config.llm_candidate_context_cache_ttl_hours,
                 source_weights=event_source_weights,
+                trade_date=candidate_context_trade_date,
             )
             degradation.append(
                 f"Candidate context collected rows={len(candidate_context_rows)}"
@@ -593,6 +599,11 @@ def screen(
                     else ""
                 )
                 degradation.append(f"Candidate context row errors: {sample}{suffix}")
+        if record_risk_control and candidate_context_rows:
+            try:
+                risk_control = _build_risk_control(picks, candidate_context_rows, config, screening, output_count)
+            except Exception as exc:  # optional telemetry cannot block the main ranking
+                degradation.append(f"Risk control unavailable: {type(exc).__name__}")
         llm_context_degradation: list[str] = []
         effective_context = build_llm_context(
             base_context=llm_context if llm_context is not None else config.llm_context,
@@ -623,7 +634,6 @@ def screen(
             json_mode=config.llm_json_mode,
             silent=config.llm_silent,
             channels=config.llm_channels,
-            config_path=str(config.llm_config_path or ""),
             timeout_sec=config.llm_timeout_sec,
             max_tokens=config.llm_max_tokens,
             degradation=llm_prompt_degradation,
@@ -648,28 +658,7 @@ def screen(
             p.rank = i + 1
             p.final_score = p.screen_score
 
-    # 8. Independent risk overlay
-    if config.risk_enabled:
-        picks, risk_degradation = apply_risk_overlay(
-            picks,
-            max_penalty=config.risk_max_penalty,
-            veto_high_risk=config.risk_veto_high,
-            profile=screening.risk_profile,
-        )
-        degradation.extend(risk_degradation)
-
-    # 9. LLM-driven portfolio overlay. This runs before trimming so an
-    # over-crowded sector can make room for a comparable candidate elsewhere.
-    portfolio_concentration_notes: list[str] = []
-    if config.portfolio_diversity_enabled:
-        picks, portfolio_concentration_notes = apply_portfolio_overlay(
-            picks,
-            max_same_sector=config.portfolio_max_same_llm_sector,
-            concentration_penalty=config.portfolio_concentration_penalty,
-            profile=screening.portfolio_profile,
-        )
-        if PORTFOLIO_DIVERSITY_SKIPPED_NOTE in portfolio_concentration_notes:
-            degradation.append(PORTFOLIO_DIVERSITY_SKIPPED_NOTE)
+    picks, portfolio_concentration_notes = _apply_overlays(picks, config, screening, degradation)
 
     # 10. Trim to max_output (retaining deferred candidates for exposure diagnostics)
     overflow_picks = picks[output_count:]
@@ -714,6 +703,7 @@ def screen(
         run_id=run_id,
         track="ai" if llm_ranked else "rules",
         llm_ranked=llm_ranked,
+        risk_control=risk_control if llm_ranked else {},
         llm_market_view=llm_market_view,
         llm_selection_logic=llm_selection_logic,
         llm_portfolio_risk=llm_portfolio_risk,
@@ -738,6 +728,60 @@ def screen(
     )
 
 
+def _apply_overlays(
+    picks: list[Pick], config: Config, screening: ScreeningConfig, degradation: list[str],
+) -> tuple[list[Pick], list[str]]:
+    # 8. Independent risk overlay
+    if config.risk_enabled:
+        picks, risk_degradation = apply_risk_overlay(
+            picks,
+            max_penalty=config.risk_max_penalty,
+            veto_high_risk=config.risk_veto_high,
+            profile=screening.risk_profile,
+        )
+        degradation.extend(risk_degradation)
+
+    # 9. LLM-driven portfolio overlay. This runs before trimming so an
+    # over-crowded sector can make room for a comparable candidate elsewhere.
+    portfolio_concentration_notes: list[str] = []
+    if config.portfolio_diversity_enabled:
+        picks, portfolio_concentration_notes = apply_portfolio_overlay(
+            picks,
+            max_same_sector=config.portfolio_max_same_llm_sector,
+            concentration_penalty=config.portfolio_concentration_penalty,
+            profile=screening.portfolio_profile,
+        )
+        if PORTFOLIO_DIVERSITY_SKIPPED_NOTE in portfolio_concentration_notes:
+            degradation.append(PORTFOLIO_DIVERSITY_SKIPPED_NOTE)
+
+    return picks, portfolio_concentration_notes
+
+
+def _build_risk_control(
+    picks: list[Pick], rows: list[dict[str, object]], config: Config,
+    screening: ScreeningConfig, output_count: int,
+) -> dict[str, object]:
+    """Freeze the control before the LLM, without copying provider text to the ledger."""
+    control, flagged, weight = rank_risk_only(picks, rows, config.llm_rank_weight)
+    control, _ = _apply_overlays(control, config, screening, [])
+    # An independently screened rules run can differ on a retry. Store the
+    # expected rule selection so the comparison can reject a mismatched day.
+    baseline, _ = _apply_overlays(deepcopy(picks), config, screening, [])
+    observed = {normalize_code(row.get("code")) for row in rows if isinstance(row, dict)}
+    return {
+        "rank_weight": weight,
+        "candidate_count": len(picks),
+        "context_count": sum(p.code in observed for p in picks),
+        "flagged_codes": flagged,
+        "rules_codes": [p.code for p in baseline[:output_count]],
+        "picks": [
+            {"code": p.code, "name": p.name, "price": p.price, "screen_score": p.screen_score,
+             "final_score": p.final_score, "rank": p.rank}
+            for p in control[:output_count]
+        ],
+    }
+
+
 def _df_to_picks(df: pd.DataFrame) -> list[Pick]:
     """Convert DataFrame rows to Pick objects."""
     picks = []
@@ -759,7 +803,7 @@ def _df_to_picks(df: pd.DataFrame) -> list[Pick]:
         picks.append(Pick(
             rank=i + 1,
             code=normalize_code(row.get("code", row.get("代码", "")), allow_ticker=True),
-            name=str(row.get("name", row.get("名称", row.get("股票名称", "")))),
+            name=_safe_text(row.get("name", row.get("名称", row.get("股票名称", "")))),
             screen_score=screen_val,
             final_score=screen_val,
             price=_safe_float(row.get("price", row.get("最新价"))) or 0.0,
@@ -788,8 +832,8 @@ def _df_to_picks(df: pd.DataFrame) -> list[Pick]:
             signal_score=_safe_float(row.get("signal_score")),
             ma_bullish=_safe_bool(row.get("ma_bullish")),
             price_above_ma20=_safe_bool(row.get("price_above_ma20")),
-            macd_status=str(row.get("macd_status", "") or ""),
-            rsi_status=str(row.get("rsi_status", "") or ""),
+            macd_status=_safe_text(row.get("macd_status")),
+            rsi_status=_safe_text(row.get("rsi_status")),
             breakout_20d_pct=_safe_float(row.get("breakout_20d_pct")),
             range_20d_pct=_safe_float(row.get("range_20d_pct")),
             volume_ratio_20d=_safe_float(row.get("volume_ratio_20d")),
@@ -852,7 +896,7 @@ def _sort_screened_candidates(df: pd.DataFrame, screening=None) -> pd.DataFrame:
             factor
             for factor, _weight in sorted(
                 screening.factor_weights.items(),
-                key=lambda item: (-float(item[1]), item[0]),
+                key=lambda item: (-(_safe_float(item[1]) or 0.0), str(item[0])),
             )
         ]
     sort_columns = [
@@ -1083,16 +1127,44 @@ def _attach_pack_daily_features(
     return enriched, matched
 
 
+def _count_daily_quality_flags(df: pd.DataFrame) -> dict[str, int]:
+    """Count non-empty daily K-line quality flags across rows."""
+    counts: dict[str, int] = {}
+    if df.empty or "daily_quality_flags" not in df.columns:
+        return counts
+    for raw_flags in df["daily_quality_flags"]:
+        if pd.isna(raw_flags):
+            continue
+        for part in str(raw_flags).replace(";", ",").replace("|", ",").split(","):
+            flag = _safe_text(part)
+            if flag and flag.lower() not in {"none", "ok"}:
+                counts[flag] = counts.get(flag, 0) + 1
+    return counts
+
+
+def _positive_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    parsed = _safe_int(value)
+    return parsed if parsed is not None and parsed > 0 else default
+
+
 def _safe_text(v: object) -> str:
-    return safe_text(v, max_len=120)
+    text = safe_text(v, max_len=120)
+    if not text or text.lower() == "n/a":
+        return ""
+    return text
 
 
 _INDUSTRY_BACKFILL_MIN_COVERAGE = 0.5
 
 
 def _industry_coverage(df: pd.DataFrame) -> float:
-    """Share of snapshot rows that carry a non-empty industry label."""
+    """Share of snapshot rows that carry a non-empty, non-placeholder industry label."""
     if df.empty or "industry" not in df.columns:
         return 0.0
-    labels = df["industry"].fillna("").astype(str).str.strip()
-    return float((labels != "").mean())
+    valid = [
+        bool((cleaned := _safe_text(val)) and cleaned != "-")
+        for val in df["industry"]
+    ]
+    return float(sum(valid) / len(valid))

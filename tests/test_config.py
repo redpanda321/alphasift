@@ -4,11 +4,11 @@ from pathlib import Path
 from alphasift.config import Config, DEFAULT_LLM_MODEL
 
 
-def test_config_reads_daily_stock_analysis_litellm_env(monkeypatch):
-    monkeypatch.setenv("LITELLM_MODEL", "openai/deepseek-ai/DeepSeek-V3")
+def test_config_reads_llm_model_and_fallback_env(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "openai/deepseek-ai/DeepSeek-V3")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://api.siliconflow.cn/v1")
-    monkeypatch.setenv("LITELLM_FALLBACK_MODELS", "openai/gpt-4o-mini,anthropic/claude-3-5-sonnet")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "openai/gpt-4o-mini,anthropic/claude-3-5-sonnet")
     monkeypatch.setenv("LLM_TIMEOUT_SEC", "42")
     monkeypatch.setenv("LLM_MAX_TOKENS", "1234")
 
@@ -235,7 +235,7 @@ def test_config_loads_extra_env_files(monkeypatch, tmp_path):
     env_file = tmp_path / "external.env"
     env_file.write_text(
         "\n".join([
-            "LITELLM_MODEL=openai/test-model",
+            "LLM_MODEL=openai/test-model",
             "OPENAI_API_KEY=sk-from-file",
             "OPENAI_BASE_URL=https://example.test/v1",
         ]),
@@ -253,7 +253,7 @@ def test_config_loads_extra_env_files(monkeypatch, tmp_path):
 def test_empty_values_in_extra_env_file_do_not_block_later_files(monkeypatch, tmp_path):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("LITELLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     first = tmp_path / "first.env"
     second = tmp_path / "second.env"
@@ -268,9 +268,7 @@ def test_empty_values_in_extra_env_file_do_not_block_later_files(monkeypatch, tm
 
 def test_config_from_env_loads_env_file_once_per_process(monkeypatch, tmp_path):
     for name in (
-        "LITELLM_MODEL",
         "LLM_MODEL",
-        "AGENT_LITELLM_MODEL",
         "OPENAI_API_KEY",
         "OPENAI_BASE_URL",
         "DEEPSEEK_API_KEY",
@@ -283,7 +281,7 @@ def test_config_from_env_loads_env_file_once_per_process(monkeypatch, tmp_path):
     env_file = tmp_path / "cached.env"
     env_file.write_text(
         "\n".join([
-            "LITELLM_MODEL=openai/cached-model",
+            "LLM_MODEL=openai/cached-model",
             "OPENAI_API_KEY=sk-cached",
         ]),
         encoding="utf-8",
@@ -309,17 +307,15 @@ def test_config_from_env_loads_env_file_once_per_process(monkeypatch, tmp_path):
     monkeypatch.delenv("ALPHASIFT_ENV_FILES", raising=False)
     third = Config.from_env()
 
-    assert os.getenv("LITELLM_MODEL") is None
+    assert os.getenv("LLM_MODEL") is None
     assert os.getenv("OPENAI_API_KEY") is None
     assert third.llm_model == DEFAULT_LLM_MODEL
 
 
 def test_default_gemini_model_and_hydrogen_fallback(monkeypatch):
     for name in (
-        "LITELLM_MODEL",
         "LLM_MODEL",
-        "AGENT_LITELLM_MODEL",
-        "LITELLM_FALLBACK_MODELS",
+        "LLM_FALLBACK_MODELS",
         "GEMINI_MODEL",
         "OPENAI_API_KEY",
         "DEEPSEEK_API_KEY",
@@ -341,11 +337,11 @@ def test_default_gemini_model_and_hydrogen_fallback(monkeypatch):
     assert cfg_h.llm_fallback_models == []
 
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    monkeypatch.setenv("LITELLM_FALLBACK_MODELS", "none")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "none")
     cfg_none = Config.from_env()
     assert cfg_none.llm_fallback_models == []
 
-    monkeypatch.setenv("LITELLM_FALLBACK_MODELS", "")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "")
     cfg_empty = Config.from_env()
     assert cfg_empty.llm_fallback_models == []
 
@@ -443,5 +439,72 @@ def test_config_from_env_handles_blank_malformed_and_nonfinite_numeric_envs(monk
     assert cfg.post_analyzer_timeout_sec == 120.0
     assert cfg.snapshot_fallback_max_age_hours is None
     assert cfg.notify_timeout_sec == 10.0
+
+
+def test_config_guards_whitespace_credentials_urls_env_quotes_and_hyphenated_channels(
+    monkeypatch, tmp_path
+):
+    from alphasift.config import _read_env_file_values
+
+    assert _read_env_file_values(tmp_path / "missing.env") == {}
+
+    env_file = tmp_path / "sample.env"
+    env_file.write_text(
+        "export FOO_BAR=\"quoted-val\"\nMISMATCH='abc\"\n",
+        encoding="utf-8",
+    )
+    parsed_env = _read_env_file_values(env_file)
+    assert parsed_env["FOO_BAR"] == "quoted-val"
+    assert parsed_env["MISMATCH"] == "'abc\""
+
+    for var in (
+        "LLM_CHANNELS",
+        "LLM_MODEL",
+        "LLM_API_KEY",
+        "LLM_BASE_URL",
+        "OLLAMA_API_BASE",
+        "OLLAMA_MODEL",
+        "DEEPSEEK_API_KEY",
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEYS",
+        "GEMINI_MODEL",
+        "OPENAI_API_KEY",
+        "AIHUBMIX_KEY",
+        "OPENAI_BASE_URL",
+        "STRATEGIES_DIR",
+        "INDUSTRY_PROVIDER",
+        "DSA_API_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("STRATEGIES_DIR", "   ")
+    monkeypatch.setenv("OLLAMA_API_BASE", "   ")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "   ")
+    monkeypatch.setenv("GEMINI_API_KEY", "  sk-gem-valid  ")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("INDUSTRY_PROVIDER", "  eastmoney  ")
+    monkeypatch.setenv("DSA_API_URL", "  http://127.0.0.1:8000  ")
+
+    cfg = Config.from_env()
+    assert cfg.strategies_dir.name == "strategies"
+    assert cfg.llm_model == "gemini/gemini-2.5-flash"
+    assert cfg.llm_api_key == "sk-gem-valid"
+    assert cfg.industry_provider == "eastmoney"
+    assert cfg.dsa_api_url == "http://127.0.0.1:8000"
+
+    assert Config(llm_api_key="   ").has_llm_config() is False
+    assert Config(llm_api_key="   ").has_usable_llm_config() is False
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_CHANNELS", "my-gw")
+    monkeypatch.setenv("LLM_MY_GW_PROTOCOL", "openai")
+    monkeypatch.setenv("LLM_MY_GW_API_KEY", "sk-gw")
+    monkeypatch.setenv("LLM_MY_GW_BASE_URL", "  https://gw.example.com/v1  ")
+    monkeypatch.setenv("LLM_MY_GW_MODELS", "deepseek-chat")
+    cfg_ch = Config.from_env()
+    assert cfg_ch.has_usable_llm_config() is True
+    assert cfg_ch.llm_channels[0]["base_url"] == "https://gw.example.com/v1"
+    assert cfg_ch.llm_model == "openai/deepseek-chat"
+
 
 

@@ -107,7 +107,7 @@ def test_top_level_public_api_exports_and_import_order() -> None:
 
     all_exports = alphasift.__all__
     assert len(all_exports) == len(set(all_exports))
-    assert len(all_exports) == 39
+    assert len(all_exports) == 43
     for sym in all_exports:
         assert getattr(alphasift, sym, None) is not None, f"Missing or None export: {sym}"
 
@@ -125,6 +125,10 @@ def test_top_level_public_api_exports_and_import_order() -> None:
         "load_cn_benchmark": "alphasift.pattern_replay",
         "render_replay_markdown": "alphasift.pattern_replay",
         "replay_patterns": "alphasift.pattern_replay",
+        "diagnose_stock": "alphasift.diagnose",
+        "render_diagnosis_markdown": "alphasift.diagnose",
+        "apply_strategy_overrides": "alphasift.strategy",
+        "strategy_to_yaml": "alphasift.strategy",
     }
     for sym, mod_name in expected_origin.items():
         assert sym in all_exports
@@ -145,4 +149,36 @@ def test_top_level_public_api_exports_and_import_order() -> None:
             check=False,
         )
         assert proc.returncode == 0, proc.stderr
+
+
+def test_server_json_and_readme_zh_cn_quickstart_contract():
+    import json
+
+    root = _repo_root()
+    server_path = root / "server.json"
+    data = json.loads(server_path.read_text(encoding="utf-8"))
+    assert data["name"] == "io.github.ZhuLinsen/alphasift"
+    assert 1 <= len(data["description"]) <= 100
+    assert data["version"] == alphasift.__version__
+    assert data["packages"][0]["registryType"] == "pypi"
+    assert data["packages"][0]["identifier"] == "alphasift"
+    assert data["packages"][0]["transport"]["type"] == "stdio"
+
+    zh_stub = (root / "README.zh-CN.md").read_text(encoding="utf-8")
+    assert "alphasift run " not in zh_stub
+    assert "alphasift quickstart" in zh_stub
+    assert "<!-- mcp-name: io.github.ZhuLinsen/alphasift -->" in (root / "README.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_benchmark_smoke_guards_bool_and_nonfinite_rows():
+    from scripts.benchmark_smoke import run_benchmark
+
+    res = run_benchmark(rows=True)  # type: ignore[arg-type]
+    assert res["rows"] == 5000
+    res_nan = run_benchmark(rows=float("nan"))  # type: ignore[arg-type]
+    assert res_nan["rows"] == 5000
+    res_small = run_benchmark(rows=10)
+    assert res_small["rows"] == 50
 

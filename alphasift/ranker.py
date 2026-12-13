@@ -109,6 +109,17 @@ def _fmt_score_fixed(value: object, digits: int, default: float = 0.0) -> str:
     return f"{_finite_or_default(value, default):.{digits}f}"
 
 
+def _clean_flag_list(value: object) -> list[str]:
+    if value is None or isinstance(value, (bool, dict)):
+        return []
+    if isinstance(value, str):
+        text = safe_text(value)
+        return [text] if text else []
+    if isinstance(value, (list, tuple, set)):
+        return [text for item in value if (text := safe_text(item))]
+    return []
+
+
 def _scrub_factor_scores_for_prompt(scores: object) -> dict[str, float]:
     if not isinstance(scores, dict):
         return {}
@@ -163,7 +174,6 @@ def rank_candidates(
     json_mode: bool = True,
     silent: bool = True,
     channels: list[dict[str, object]] | None = None,
-    config_path: str = "",
     timeout_sec: float = 60.0,
     max_prompt_chars: int | None = _DEFAULT_RANKING_PROMPT_MAX_CHARS,
     max_tokens: int | None = DEFAULT_LLM_MAX_TOKENS,
@@ -187,11 +197,63 @@ def rank_candidates(
         json_mode=json_mode,
         silent=silent,
         channels=channels,
-        config_path=config_path,
         timeout_sec=timeout_sec,
         max_prompt_chars=max_prompt_chars,
         max_tokens=max_tokens,
     ).picks
+
+
+def _adverse_flags_by_code(
+    candidate_context_rows: list[dict[str, object]] | None,
+) -> dict[str, list[str]]:
+    adverse_context_by_code: dict[str, list[str]] = {}
+    context_rows = candidate_context_rows if isinstance(candidate_context_rows, (list, tuple)) else []
+    for row in context_rows:
+        if not isinstance(row, dict):
+            continue
+        norm_code = _normalize_code(row.get("code", ""))
+        if not norm_code:
+            continue
+        raw_flags = row.get("negative_event_flags")
+        if isinstance(raw_flags, (list, tuple, set)):
+            flags = _clean_flag_list(raw_flags)
+        elif isinstance(raw_flags, str) and raw_flags.strip():
+            flags = [t for x in raw_flags.replace("，", ",").split(",") if (t := safe_text(x))]
+        else:
+            flags = []
+        severe = [f for f in flags if f in _SEVERE_CONTEXT_FLAGS]
+        if severe:
+            adverse_context_by_code[norm_code] = severe
+
+    return adverse_context_by_code
+
+
+def _rank_weight(value: object) -> float:
+    return min(max(_finite_or_default(value, 0.40), 0.0), 1.0)
+
+
+def _cap_unscored(base: float, weight: float) -> float:
+    return min(base, base * (1.0 - weight) + _LLM_RED_FLAG_MAX_SCORE * weight)
+
+
+def rank_risk_only(
+    candidates: list[Pick], rows: list[dict[str, object]], rank_weight: float,
+) -> tuple[list[Pick], list[str], float]:
+    """Apply only the deterministic pre-model red flags to a copy of the L1 pool."""
+    by_code = _adverse_flags_by_code(rows)
+    weight = _rank_weight(rank_weight)
+    ranked = deepcopy(candidates)
+    flagged = []
+    for pick in ranked:
+        pick.final_score = pick.screen_score
+        flags = by_code.get(_normalize_code(pick.code), ())
+        if _unresolved_adverse_reasons(pick, context_flags=flags):
+            flagged.append(pick.code)
+            pick.final_score = _cap_unscored(pick.screen_score, weight)
+    ranked.sort(key=lambda pick: pick.final_score, reverse=True)
+    for i, pick in enumerate(ranked, start=1):
+        pick.rank = i
+    return ranked, flagged, weight
 
 
 def rank_candidates_with_metadata(
@@ -210,7 +272,6 @@ def rank_candidates_with_metadata(
     json_mode: bool = True,
     silent: bool = True,
     channels: list[dict[str, object]] | None = None,
-    config_path: str = "",
     timeout_sec: float = 60.0,
     max_prompt_chars: int | None = _DEFAULT_RANKING_PROMPT_MAX_CHARS,
     degradation: list[str] | None = None,
@@ -221,23 +282,8 @@ def rank_candidates_with_metadata(
     if not candidates:
         return LLMRankingResult(picks=candidates)
 
-    adverse_context_by_code: dict[str, list[str]] = {}
-    for row in candidate_context_rows or []:
-        norm_code = _normalize_code(row.get("code", ""))
-        if not norm_code:
-            continue
-        raw_flags = row.get("negative_event_flags")
-        if isinstance(raw_flags, (list, tuple, set)):
-            flags = [str(x).strip() for x in raw_flags if str(x).strip()]
-        elif isinstance(raw_flags, str) and raw_flags.strip():
-            flags = [x.strip() for x in raw_flags.replace("，", ",").split(",") if x.strip()]
-        else:
-            flags = []
-        severe = [f for f in flags if f in _SEVERE_CONTEXT_FLAGS]
-        if severe:
-            adverse_context_by_code[norm_code] = severe
-
-    eff_rank_weight = min(max(_finite_or_default(rank_weight, 0.40), 0.0), 1.0)
+    adverse_context_by_code = _adverse_flags_by_code(candidate_context_rows)
+    eff_rank_weight = _rank_weight(rank_weight)
     eff_min_coverage = min(max(_finite_or_default(min_coverage, 0.60), 0.0), 1.0)
     eff_max_retries = max(0, safe_int(max_retries, default=1))
     eff_temperature = min(max(_finite_or_default(temperature, 0.2), 0.0), 2.0)
@@ -276,7 +322,6 @@ def rank_candidates_with_metadata(
                 json_mode=json_mode,
                 silent=silent,
                 channels=channels or [],
-                config_path=config_path,
                 timeout_sec=eff_timeout_sec,
                 max_tokens=max_tokens,
                 degradation=degradation,
@@ -298,9 +343,9 @@ def rank_candidates_with_metadata(
         matched_codes = parsed.matched_codes
         weight = eff_rank_weight
         pre_risk_by_code = {
-            _normalize_code(p.code): str(p.risk_summary)
+            _normalize_code(p.code): prior_text
             for p in candidates
-            if _normalize_code(p.code) and p.risk_summary
+            if _normalize_code(p.code) and (prior_text := safe_text(p.risk_summary))
         }
         for i, pick in enumerate(ranked):
             base_screen = _finite_or_default(pick.screen_score, _finite_or_default(pick.final_score, 0.0))
@@ -308,8 +353,11 @@ def rank_candidates_with_metadata(
             norm_code = _normalize_code(pick.code)
             was_matched = matched_codes is None or norm_code in matched_codes
             prior_risk = pre_risk_by_code.get(norm_code, "")
+            pick.risk_summary = safe_text(pick.risk_summary)
             if prior_risk and not pick.risk_summary:
                 pick.risk_summary = prior_risk
+            pick.risk_flags = _clean_flag_list(pick.risk_flags)
+            pick.llm_risks = _clean_flag_list(pick.llm_risks)
             adverse_reasons = _unresolved_adverse_reasons(
                 pick,
                 context_flags=adverse_context_by_code.get(norm_code, ()),
@@ -320,8 +368,7 @@ def rank_candidates_with_metadata(
                 if "llm_omitted" not in pick.risk_flags:
                     pick.risk_flags = [*pick.risk_flags, "llm_omitted"]
                 if adverse_reasons:
-                    cap_final = base_screen * (1.0 - weight) + _LLM_RED_FLAG_MAX_SCORE * weight
-                    pick.final_score = min(base_screen, cap_final)
+                    pick.final_score = _cap_unscored(base_screen, weight)
                     if "red_flag_capped" not in pick.risk_flags:
                         pick.risk_flags = [*pick.risk_flags, "red_flag_capped"]
                     note = f"触发红线上限({_LLM_RED_FLAG_MAX_SCORE:.0f}): {', '.join(adverse_reasons[:3])}"
@@ -342,7 +389,7 @@ def rank_candidates_with_metadata(
                 note = f"触发红线上限({_LLM_RED_FLAG_MAX_SCORE:.0f}): {', '.join(adverse_reasons[:3])}"
                 pick.risk_summary = f"{pick.risk_summary}; {note}" if pick.risk_summary else note
             pick.final_score = base_screen * (1 - weight) + pick.llm_score * weight
-        ranked.sort(key=lambda item: item.final_score, reverse=True)
+        ranked.sort(key=lambda item: _finite_or_default(item.final_score, 0.0), reverse=True)
         for i, pick in enumerate(ranked, start=1):
             pick.rank = i
         return LLMRankingResult(
@@ -377,28 +424,29 @@ def _unresolved_adverse_reasons(
 ) -> list[str]:
     reasons: list[str] = []
     for flag in context_flags:
-        if flag and flag not in reasons:
-            reasons.append(str(flag))
-    news_items = list(pick.dsa_news or [])
+        cleaned_flag = safe_text(flag)
+        if cleaned_flag and cleaned_flag not in reasons:
+            reasons.append(cleaned_flag)
+    news_items = list(pick.dsa_news) if isinstance(pick.dsa_news, (list, tuple, set)) else []
     if not news_items and isinstance(pick.dsa_context, dict):
         news_payload = pick.dsa_context.get("news")
         if isinstance(news_payload, dict) and isinstance(news_payload.get("results"), list):
             news_items = [item for item in news_payload["results"] if isinstance(item, dict)]
     news_titles = [
-        str(item.get("title") or "").strip()
+        title_text
         for item in news_items
-        if isinstance(item, dict) and item.get("title")
+        if isinstance(item, dict) and (title_text := safe_text(item.get("title")))
     ]
     text_sources = [
-        *pick.llm_risks,
-        *pick.risk_flags,
-        *pick.deep_analysis_risk_flags,
-        pick.risk_summary,
-        pick.dsa_analysis_summary,
-        *extra_texts,
+        *_clean_flag_list(pick.llm_risks),
+        *_clean_flag_list(pick.risk_flags),
+        *_clean_flag_list(pick.deep_analysis_risk_flags),
+        safe_text(pick.risk_summary),
+        safe_text(pick.dsa_analysis_summary),
+        *(safe_text(item) for item in extra_texts),
         *news_titles,
     ]
-    cleaned_sources = [_strip_negated_risk_phrases(str(x)) for x in text_sources if x]
+    cleaned_sources = [_strip_negated_risk_phrases(text) for text in text_sources if text]
     combined = " | ".join(cleaned_sources).lower()
     for marker in _ADVERSE_FILING_MARKERS:
         if marker in combined and marker not in reasons:
@@ -414,8 +462,8 @@ def _build_ranking_prompt(
     max_chars: int | None = _DEFAULT_RANKING_PROMPT_MAX_CHARS,
     degradation: list[str] | None = None,
 ) -> str:
-    hints_text = hints.strip() or "无额外排序提示。"
-    context_text = context.strip() or "无额外上下文。只能基于候选池结构化数据和策略偏好判断。"
+    hints_text = safe_text(hints) or "无额外排序提示。"
+    context_text = safe_text(context) or "无额外上下文。只能基于候选池结构化数据和策略偏好判断。"
     candidates_text = "\n".join(_format_candidate_for_prompt(p) for p in candidates)
     prompt = _render_ranking_prompt(hints_text, context_text, candidates_text)
     if max_chars is None or len(prompt) <= max_chars:
@@ -708,7 +756,6 @@ def _call_llm_with_metadata(
     json_mode: bool = True,
     silent: bool = True,
     channels: list[dict[str, object]] | None = None,
-    config_path: str = "",
     timeout_sec: float = 60.0,
     max_tokens: int | None = DEFAULT_LLM_MAX_TOKENS,
     reasoning_effort: str | None = None,
@@ -716,7 +763,7 @@ def _call_llm_with_metadata(
     degradation: list[str] | None = None,
 ) -> tuple[str, str]:
     """Try configured OpenAI-compatible endpoints and return (content, used_model)."""
-    if error := configuration_error(channels or [], config_path):
+    if error := configuration_error(channels or []):
         raise LLMClientError(error)
 
     attempts = build_attempts(
@@ -786,7 +833,6 @@ def _call_llm(
     json_mode: bool = True,
     silent: bool = True,
     channels: list[dict[str, object]] | None = None,
-    config_path: str = "",
     timeout_sec: float = 60.0,
     max_tokens: int | None = DEFAULT_LLM_MAX_TOKENS,
     degradation: list[str] | None = None,
@@ -802,7 +848,6 @@ def _call_llm(
         json_mode=json_mode,
         silent=silent,
         channels=channels,
-        config_path=config_path,
         timeout_sec=timeout_sec,
         max_tokens=max_tokens,
         degradation=degradation,

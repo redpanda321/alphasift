@@ -1019,3 +1019,213 @@ def test_evaluate_rejects_nonpositive_and_nonfinite_entry_and_snapshot_prices(tm
     assert path_summary["path_end_return_pct"] == 20.0
     assert path_summary["max_runup_pct"] == 25.0
     assert path_summary["max_drawdown_pct"] == -5.0
+
+
+def test_store_scrubs_corrupt_metadata_string_flags_negative_counts_and_na_keys(tmp_path):
+    import json
+    import pytest
+    from alphasift.store import evaluation_from_dict
+
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir(parents=True)
+
+    # Non-dict run JSON must raise a clear ValueError rather than AttributeError
+    (runs_dir / "not_an_object.json").write_text('["unexpected", "list"]', encoding="utf-8")
+    with pytest.raises(ValueError, match="expected JSON object"):
+        load_screen_result("not_an_object", data_dir=tmp_path)
+
+    # String false flags & NA market/track must load cleanly
+    (runs_dir / "run_flags.json").write_text(
+        json.dumps({
+            "run_id": "run_flags",
+            "strategy": "dual_low",
+            "market": "NA",
+            "track": "nan",
+            "llm_ranked": "false",
+            "daily_enriched": "0",
+            "picks": [],
+        }),
+        encoding="utf-8",
+    )
+    loaded = load_screen_result("run_flags", data_dir=tmp_path)
+    assert loaded.market == "cn"
+    assert loaded.llm_ranked is False
+    assert loaded.daily_enriched is False
+    assert loaded.track == "rules"
+
+    # Metadata normalization scrubs false-string flags, negative counts, and NA keys/lists
+    (runs_dir / "meta_corrupt.json").write_text(
+        json.dumps({
+            "run_id": None,
+            "strategy": float("nan"),
+            "market": "NA",
+            "created_at": None,
+            "picks": -3,
+            "snapshot_count": -10,
+            "after_filter_count": -2,
+            "snapshot_source": "null",
+            "source_errors": [None, float("nan"), "NA", "sina: timeout"],
+            "degradation": "none, fallback_cache, nan",
+            "llm_ranked": "false",
+            "daily_enriched": "no",
+            "daily_enrich_count": -4,
+            "daily_source_counts": {"NA": 3, "nan": 2, "tencent": "2.0", "neg": -1},
+            "post_analyzers": [None, "scorecard", "NA"],
+            "report_path": float("nan"),
+        }),
+        encoding="utf-8",
+    )
+    listed = list_saved_runs(data_dir=tmp_path, limit=10, strategy="  NA  ", market=" null ")
+    corrupt_meta = next(item for item in listed if item["run_id"] == "meta_corrupt")
+    assert corrupt_meta["strategy"] == ""
+    assert corrupt_meta["market"] == "cn"
+    assert corrupt_meta["picks"] == 0
+    assert corrupt_meta["snapshot_count"] == 0
+    assert corrupt_meta["after_filter_count"] == 0
+    assert corrupt_meta["snapshot_source"] == ""
+    assert corrupt_meta["source_error_count"] == 1
+    assert corrupt_meta["source_errors"] == ["sina: timeout"]
+    assert corrupt_meta["degradation_count"] == 1
+    assert corrupt_meta["degradation"] == ["fallback_cache"]
+    assert corrupt_meta["llm_ranked"] is False
+    assert corrupt_meta["daily_enriched"] is False
+    assert corrupt_meta["daily_enrich_count"] == 0
+    assert corrupt_meta["daily_source_counts"] == {"tencent": 2}
+    assert corrupt_meta["post_analyzers"] == ["scorecard"]
+    assert corrupt_meta["report_path"].endswith("meta_corrupt.md")
+
+    ev = evaluation_from_dict({
+        "run_id": "ev1",
+        "strategy": "dual_low",
+        "market": "cn",
+        "created_at": "2026-04-01",
+        "run_snapshot_source": "NA",
+        "run_source_errors": [None, float("nan"), "err1"],
+        "run_degradation": ("NA", "deg1"),
+    })
+    assert ev.run_snapshot_source == ""
+    assert ev.run_source_errors == ["err1"]
+    assert ev.run_degradation == ["deg1"]
+
+
+def test_store_rejects_unsafe_run_ids_lowercases_markets_and_normalizes_lists(tmp_path):
+    import pytest
+
+    from alphasift.models import EvaluationResult, Pick, ScreenResult
+    from alphasift.store import (
+        evaluation_from_dict,
+        list_saved_runs,
+        load_screen_result,
+        resolve_run_path,
+        save_evaluation_result,
+        save_screen_result,
+    )
+
+    for bad_id in ("", "   ", "..", "../escape"):
+        with pytest.raises(ValueError, match="Invalid run_id"):
+            save_screen_result(
+                ScreenResult(strategy="dual_low", market="cn", run_id=bad_id),
+                data_dir=tmp_path,
+            )
+        with pytest.raises(ValueError, match="Invalid run_id"):
+            save_evaluation_result(
+                EvaluationResult(run_id=bad_id, strategy="dual_low", market="cn", created_at="2026-04-01"),
+                data_dir=tmp_path,
+            )
+    assert not (tmp_path / "escape.json").exists()
+
+    saved_path = save_screen_result(
+        ScreenResult(
+            strategy="dual_low",
+            market="US",
+            run_id="us_run_1",
+            source_errors="yf timeout",  # type: ignore[arg-type]
+            degradation=None,  # type: ignore[arg-type]
+            post_analyzers="scorecard, dsa",  # type: ignore[arg-type]
+            picks=[Pick(rank=1, code="AAPL", name="Apple", final_score=85.0, screen_score=85.0)],
+        ),
+        data_dir=tmp_path,
+    )
+    assert saved_path == tmp_path / "runs" / "us_run_1.json"
+
+    for market_query in ("US", " us "):
+        listed = list_saved_runs(data_dir=tmp_path, limit=10, market=market_query)
+        assert len(listed) == 1
+        assert listed[0]["run_id"] == "us_run_1"
+        assert listed[0]["market"] == "us"
+        assert listed[0]["source_errors"] == ["yf timeout"]
+        assert listed[0]["degradation"] == []
+        assert listed[0]["post_analyzers"] == ["scorecard", "dsa"]
+
+    assert resolve_run_path("  us_run_1  ", data_dir=tmp_path) == saved_path
+    for missing_ref in ("   ", ".."):
+        with pytest.raises(FileNotFoundError):
+            resolve_run_path(missing_ref, data_dir=tmp_path)
+
+    loaded = load_screen_result("us_run_1", data_dir=tmp_path)
+    assert loaded.market == "us"
+    assert loaded.source_errors == ["yf timeout"]
+    assert loaded.degradation == []
+    assert loaded.post_analyzers == ["scorecard", "dsa"]
+
+    ev = evaluation_from_dict({
+        "run_id": "ev_us",
+        "strategy": "dual_low",
+        "market": "HK",
+        "created_at": "2026-04-01",
+        "source_errors": "err_a, NA",
+        "degradation": None,
+        "missing_codes": "00700, nan",
+    })
+    assert ev.market == "hk"
+    assert ev.source_errors == ["err_a"]
+    assert ev.degradation == []
+    assert ev.missing_codes == ["00700"]
+
+
+def test_store_guards_bool_control_run_ids_string_meta_flags_and_stat_error(monkeypatch, tmp_path):
+    import json
+    from pathlib import Path
+    import pytest
+    from alphasift.models import Pick, ScreenResult
+    from alphasift.store import _safe_mtime, list_saved_runs, resolve_run_path, save_screen_result
+
+    for bad_id in (True, "bad\x00id", "bad\nid"):
+        with pytest.raises(ValueError, match="Invalid run_id"):
+            save_screen_result(
+                ScreenResult(strategy="dual_low", market="cn", run_id=bad_id),  # type: ignore[arg-type]
+                data_dir=tmp_path,
+            )
+
+    for bad_ref in (True, None):
+        with pytest.raises(FileNotFoundError):
+            resolve_run_path(bad_ref, data_dir=tmp_path)  # type: ignore[arg-type]
+
+    saved = save_screen_result(
+        ScreenResult(
+            strategy=" dual_low ",
+            market="cn",
+            run_id="meta_clean_1",
+            llm_ranked="false",  # type: ignore[arg-type]
+            daily_enriched="false",  # type: ignore[arg-type]
+            picks=[Pick(rank=1, code="000001", name="平安银行", final_score=80.0, screen_score=80.0)],
+        ),
+        data_dir=tmp_path,
+    )
+    meta = json.loads(saved.with_suffix(".json.meta").read_text(encoding="utf-8"))
+    assert meta["strategy"] == "dual_low"
+    assert meta["llm_ranked"] is False
+    assert meta["daily_enriched"] is False
+
+    assert _safe_mtime(tmp_path / "missing_run.json") == -1.0
+    orig_stat = Path.stat
+
+    def broken_stat(self: Path, *args, **kwargs):
+        if self.name.endswith(".json"):
+            raise OSError("unlinked during scan")
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", broken_stat)
+    listed = list_saved_runs(data_dir=tmp_path, limit=10, strategy="dual_low")
+    assert len(listed) == 1
+    assert listed[0]["run_id"] == "meta_clean_1"

@@ -14,10 +14,12 @@ from pathlib import Path
 import site
 import sys
 from typing import Any, BinaryIO
+from urllib.parse import urlparse
 
 from alphasift import __version__
 from alphasift.config import Config
 from alphasift.daily_report import build_daily_report, load_daily_report_runs
+from alphasift.diagnose import diagnose_stock
 from alphasift.doctor import doctor_data_sources
 from alphasift.jsonutil import dumps_strict_json, json_safe
 from alphasift.market_digest import build_markets_digest, load_multi_market_runs
@@ -108,6 +110,13 @@ def _require_str(args: dict[str, Any], key: str) -> str:
     return raw.strip()
 
 
+def _validate_safe_strategy_name(name: str) -> str:
+    """Reject path separators, control chars, or traversal segments in strategy names."""
+    if "/" in name or "\\" in name or ".." in name or any(ord(ch) < 32 for ch in name):
+        raise ValueError(f"Unsafe strategy name: {name!r}")
+    return name
+
+
 def _optional_iso_date(args: dict[str, Any], key: str) -> str | None:
     value = _optional_str(args, key) or None
     if value is not None:
@@ -125,8 +134,15 @@ def _optional_http_url(args: dict[str, Any], key: str, *, default: str = "") -> 
         url = _optional_str(args, key)
     else:
         url = str(default or "").strip()
-    if url and (len(url) > 500 or not url.startswith(("http://", "https://"))):
-        raise ValueError(f"Parameter {key!r} must be an http:// or https:// URL (<= 500 chars)")
+    if url:
+        if len(url) > 500 or any(ch.isspace() or ord(ch) < 32 for ch in url):
+            raise ValueError(f"Parameter {key!r} must be an http:// or https:// URL (<= 500 chars)")
+        try:
+            parsed = urlparse(url)
+        except ValueError as exc:
+            raise ValueError(f"Parameter {key!r} must be an http:// or https:// URL (<= 500 chars)") from exc
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"Parameter {key!r} must be an http:// or https:// URL (<= 500 chars)")
     return url
 
 
@@ -408,7 +424,159 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "alphasift_diagnose_stock",
+            "description": (
+                "Run a read-only 3D single-stock diagnostic: quote/technical profile, 20-day K-line bars, "
+                "overhead supply %, pass/fail hard-filter audit across all eligible YAML strategies, "
+                "CN pattern hits, red-flag risk cap check (<=35), and recent saved run appearances."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "Stock code or ticker (e.g. '600519', '000001', 'NVDA', '0700.HK').",
+                    },
+                    "market": {
+                        "type": "string",
+                        "default": "cn",
+                        "description": "Target market code: cn (default), us, hk, jp, kr, tw, in.",
+                    },
+                    "include_announcements": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "CN only: fetch recent announcements to scan negative event keywords.",
+                    },
+                    "allow_live_fetch": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Allow live snapshot/history network fallback when offline pack/runs lack quote data.",
+                    },
+                    "runs_limit": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "default": 30,
+                        "description": "Number of recent saved runs to scan for appearances (0-100).",
+                    },
+                    "bars_limit": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 60,
+                        "default": 20,
+                        "description": "Number of trailing daily OHLCV bars to return (5-60).",
+                    },
+                },
+                "required": ["code"],
+                "additionalProperties": False,
+            },
+        },
     ]
+
+
+def _prompt_definitions() -> list[dict[str, Any]]:
+    """Return read-only MCP 2024-11-05 workflow prompt templates."""
+    return [
+        {
+            "name": "cn_post_close_audit",
+            "description": (
+                "CN A-share post-close research brief: market regime breadth, cross-strategy consensus picks, "
+                "announcement red-flag audit (<=35 code cap), and stateless pattern hits."
+            ),
+            "arguments": [
+                {
+                    "name": "trade_date",
+                    "description": "Optional YYYY-MM-DD trade date (defaults to latest session in DailyPack).",
+                    "required": False,
+                },
+                {
+                    "name": "language",
+                    "description": "Optional report language: zh (default) or en.",
+                    "required": False,
+                },
+            ],
+        },
+        {
+            "name": "pattern_walk_forward_check",
+            "description": (
+                "Zero-snooping 250-day next_open walk-forward falsification check for CN K-line patterns, "
+                "comparing unconditional drift against H1->H2 regime gating and overhead supply slices."
+            ),
+            "arguments": [
+                {
+                    "name": "pattern",
+                    "description": "Optional pattern slug (e.g. double_bottom_breakout); omit to audit all patterns.",
+                    "required": False,
+                },
+                {
+                    "name": "exclude_regimes",
+                    "description": "Optional comma-separated CN regimes to exclude (e.g. freezing,ebb).",
+                    "required": False,
+                },
+                {
+                    "name": "cost_bps",
+                    "description": "Optional round-trip transaction cost in basis points (0-200, default 25).",
+                    "required": False,
+                },
+            ],
+        },
+        {
+            "name": "rules_vs_ai_attribution",
+            "description": (
+                "Audit whether optional LLM re-ranking outperformed or lagged deterministic YAML rules "
+                "across strategies, disclosing sample sizes, added/dropped picks, and <=35 red-flag caps."
+            ),
+            "arguments": [
+                {
+                    "name": "market",
+                    "description": "Target market code: cn (default), us, hk, jp, kr, tw, or in.",
+                    "required": False,
+                },
+                {
+                    "name": "strategy",
+                    "description": "Optional strategy slug to drill down into (e.g. capital_heat, blue_chip_income).",
+                    "required": False,
+                },
+            ],
+        },
+        {
+            "name": "global_market_screen",
+            "description": (
+                "Zero-key deterministic multi-market factor screen across CN/US/HK/JP/KR/TW/IN with "
+                "hard-filter waterfall diagnostics and sector-bucket diversification checks."
+            ),
+            "arguments": [
+                {
+                    "name": "market",
+                    "description": "Target market code: us (default), cn, hk, jp, kr, tw, or in.",
+                    "required": False,
+                },
+                {
+                    "name": "strategy",
+                    "description": "Optional strategy slug (omit to inspect available strategies for the market first).",
+                    "required": False,
+                },
+                {
+                    "name": "top_n",
+                    "description": "Optional number of top candidates to summarize (1-20, default 10).",
+                    "required": False,
+                },
+            ],
+        },
+    ]
+
+
+def _prompt_arg_str(args: dict[str, Any], key: str, *, max_len: int = 80) -> str:
+    if key not in args or args[key] is None:
+        return ""
+    val = args[key]
+    if not isinstance(val, str):
+        raise _RPCParamError(-32602, f"Prompt argument {key!r} must be a string")
+    cleaned = val.strip()
+    if len(cleaned) > max_len or any(ord(ch) < 32 for ch in cleaned):
+        raise _RPCParamError(-32602, f"Invalid prompt argument {key!r}")
+    return cleaned
 
 
 class MCPServer:
@@ -420,6 +588,12 @@ class MCPServer:
         self._tool_props: dict[str, set[str]] = {
             t["name"]: set((t.get("inputSchema") or {}).get("properties", {}).keys())
             for t in self._tools
+        }
+        self._prompts: list[dict[str, Any]] = _prompt_definitions()
+        self._prompt_specs: dict[str, dict[str, Any]] = {p["name"]: p for p in self._prompts}
+        self._prompt_arg_names: dict[str, set[str]] = {
+            p["name"]: {a["name"] for a in (p.get("arguments") or [])}
+            for p in self._prompts
         }
         self._handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "alphasift_list_strategies": self._handle_list_strategies,
@@ -436,7 +610,26 @@ class MCPServer:
             "alphasift_markets_digest": self._handle_markets_digest,
             "alphasift_daily_report": self._handle_daily_report,
             "alphasift_markets": self._handle_markets,
+            "alphasift_diagnose_stock": self._handle_diagnose_stock,
         }
+
+    def _handle_diagnose_stock(self, args: dict[str, Any]) -> Any:
+        code = _require_str(args, "code")
+        market = (_optional_str(args, "market") or "cn").lower()
+        get_market(market)
+        include_ann = _optional_bool(args, "include_announcements", False)
+        allow_live = _optional_bool(args, "allow_live_fetch", False)
+        runs_limit = _clamp_int(args.get("runs_limit"), default=30, minimum=0, maximum=100)
+        bars_limit = _clamp_int(args.get("bars_limit"), default=20, minimum=5, maximum=60)
+        return diagnose_stock(
+            code,
+            market=market,
+            config=self.config,
+            include_announcements=include_ann,
+            allow_live_fetch=allow_live,
+            runs_limit=runs_limit,
+            bars_limit=bars_limit,
+        )
 
     def _handle_markets(self, args: dict[str, Any]) -> Any:
         market = _optional_str(args, "market").lower()
@@ -454,9 +647,7 @@ class MCPServer:
         return {"strategies": items}
 
     def _handle_get_strategy(self, args: dict[str, Any]) -> Any:
-        name = _require_str(args, "name")
-        if "/" in name or "\\" in name or ".." in name:
-            raise ValueError(f"Unsafe strategy name: {name!r}")
+        name = _validate_safe_strategy_name(_require_str(args, "name"))
         catalog = load_all_strategies(self.config.strategies_dir)
         strategy = catalog.get(name)
         if strategy is None:
@@ -464,16 +655,12 @@ class MCPServer:
         return asdict(strategy)
 
     def _handle_compare_strategies(self, args: dict[str, Any]) -> Any:
-        base = _require_str(args, "base")
-        target = _require_str(args, "target")
-        if "/" in base or "\\" in base or ".." in base or "/" in target or "\\" in target or ".." in target:
-            raise ValueError("Unsafe strategy name")
+        base = _validate_safe_strategy_name(_require_str(args, "base"))
+        target = _validate_safe_strategy_name(_require_str(args, "target"))
         return compare_strategies(base, target, self.config.strategies_dir)
 
     def _handle_screen(self, args: dict[str, Any]) -> Any:
-        strategy = _require_str(args, "strategy")
-        if "/" in strategy or "\\" in strategy or ".." in strategy:
-            raise ValueError(f"Unsafe strategy name: {strategy!r}")
+        strategy = _validate_safe_strategy_name(_require_str(args, "strategy"))
         market = (_optional_str(args, "market") or "cn").lower()
         get_market(market)
         raw_max_output = args.get("max_output")
@@ -487,7 +674,7 @@ class MCPServer:
         raw_ctx = args.get("llm_context")
         if raw_ctx is not None and not isinstance(raw_ctx, str):
             raise ValueError("Parameter 'llm_context' must be a string")
-        llm_context = raw_ctx[:4000] if raw_ctx is not None else None
+        llm_context = (raw_ctx.strip()[:4000] or None) if raw_ctx is not None else None
         result = screen(
             strategy,
             market=market,
@@ -536,7 +723,7 @@ class MCPServer:
 
     def _handle_scan_patterns(self, args: dict[str, Any]) -> Any:
         patterns = self._validate_pattern_names(args.get("patterns"))
-        trade_date = _optional_str(args, "trade_date") or None
+        trade_date = _optional_iso_date(args, "trade_date")
         include_exp = _optional_bool(args, "include_experimental", False)
         daily_pack = self._load_cn_pack()
         return scan_patterns(
@@ -601,7 +788,8 @@ class MCPServer:
         }
 
     def _handle_overview(self, args: dict[str, Any]) -> Any:
-        strategy = _optional_str(args, "strategy") or None
+        raw_strategy = _optional_str(args, "strategy")
+        strategy = _validate_safe_strategy_name(raw_strategy) if raw_strategy else None
         runs_limit = _clamp_int(args.get("runs_limit"), default=5, minimum=1, maximum=50)
         live = _optional_bool(args, "live_data_check", False)
         return build_overview(
@@ -612,7 +800,8 @@ class MCPServer:
         )
 
     def _handle_doctor_data_sources(self, args: dict[str, Any]) -> Any:
-        strategy = _optional_str(args, "strategy") or None
+        raw_strategy = _optional_str(args, "strategy")
+        strategy = _validate_safe_strategy_name(raw_strategy) if raw_strategy else None
         market = _optional_str(args, "market").lower() or None
         if market:
             get_market(market)
@@ -631,8 +820,11 @@ class MCPServer:
 
     def _handle_list_runs(self, args: dict[str, Any]) -> Any:
         limit = _clamp_int(args.get("limit"), default=20, minimum=1, maximum=100)
-        strategy = _optional_str(args, "strategy") or None
+        raw_strategy = _optional_str(args, "strategy")
+        strategy = _validate_safe_strategy_name(raw_strategy) if raw_strategy else None
         market = _optional_str(args, "market").lower() or None
+        if market:
+            get_market(market)
         return {
             "runs": list_saved_runs(
                 data_dir=self.config.data_dir,
@@ -733,7 +925,12 @@ class MCPServer:
         valid_id = raw_id is None or (isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool))
         req_id = raw_id if valid_id else None
 
-        if request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str) or not valid_id:
+        if (
+            request.get("jsonrpc") != "2.0"
+            or not isinstance(request.get("method"), str)
+            or not request["method"].strip()
+            or not valid_id
+        ):
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -741,7 +938,7 @@ class MCPServer:
             }
 
         is_notification = "id" not in request
-        method = request["method"]
+        method = request["method"].strip()
         params = request.get("params")
         if params is None:
             params = {}
@@ -781,6 +978,133 @@ class MCPServer:
             return None
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
+    def _render_prompt(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        spec = self._prompt_specs[name]
+        allowed = self._prompt_arg_names[name]
+        unknown = sorted(set(args.keys()) - allowed)
+        if unknown:
+            raise _RPCParamError(-32602, f"Unknown prompt arguments for {name}: {', '.join(unknown)}")
+
+        if name == "cn_post_close_audit":
+            trade_date = _prompt_arg_str(args, "trade_date", max_len=10)
+            if trade_date:
+                try:
+                    date.fromisoformat(trade_date)
+                except ValueError:
+                    raise _RPCParamError(-32602, f"Invalid trade_date (expected YYYY-MM-DD): {trade_date!r}") from None
+            lang = (_prompt_arg_str(args, "language", max_len=8) or "zh").lower()
+            if lang not in {"zh", "en"}:
+                raise _RPCParamError(-32602, "Prompt argument 'language' must be 'zh' or 'en'")
+            date_clause = f"trade_date={trade_date!r}" if trade_date else "the latest session in DailyPack"
+            lang_note = "Respond in concise Chinese." if lang == "zh" else "Respond in concise English."
+            text = (
+                f"Run an auditable CN A-share post-close research audit for {date_clause} using AlphaSift's "
+                "read-only MCP tools (never place orders or give buy/sell advice):\n"
+                "1. Call `alphasift_daily_report` (passing `trade_date` if specified) and `alphasift_overview`.\n"
+                "2. Summarize market regime stage, advancing ratio, non-ST limit-up/down counts, seal rate, and whether the data pack is stale.\n"
+                "3. List cross-strategy consensus picks (>=2 strategies), noting sector concentration and any announcement red flags (remember unresolved major red flags are code-capped at <=35 in L2 LLM re-ranking).\n"
+                "4. Call `alphasift_scan_patterns` if needed and separate `active` vs `experimental` observational pattern hits without cherry-picking.\n"
+                f"5. End with a research-only disclaimer. {lang_note}"
+            )
+            return {"description": spec["description"], "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+        if name == "pattern_walk_forward_check":
+            pattern = _prompt_arg_str(args, "pattern", max_len=64)
+            if pattern:
+                try:
+                    _validate_safe_strategy_name(pattern)
+                except ValueError as exc:
+                    raise _RPCParamError(-32602, str(exc)) from exc
+            excl = _prompt_arg_str(args, "exclude_regimes", max_len=80)
+            excl_list = [x.strip().lower() for x in excl.split(",") if x.strip()] if excl else []
+            valid_regimes = {"freezing", "ebb", "startup", "main_up", "divergence", "neutral"}
+            bad_reg = [r for r in excl_list if r not in valid_regimes]
+            if bad_reg:
+                raise _RPCParamError(-32602, f"Unknown regime(s) in exclude_regimes: {', '.join(bad_reg)}")
+            raw_bps = _prompt_arg_str(args, "cost_bps", max_len=16) or "25"
+            try:
+                bps_val = float(raw_bps)
+            except ValueError:
+                raise _RPCParamError(-32602, f"Invalid cost_bps: {raw_bps!r}") from None
+            if not math.isfinite(bps_val) or bps_val < 0 or bps_val > 200:
+                raise _RPCParamError(-32602, "Prompt argument 'cost_bps' must be between 0 and 200")
+            pat_clause = f"patterns=[{pattern!r}]" if pattern else "all built-in patterns"
+            excl_clause = f", exclude_regimes={excl_list!r}" if excl_list else ""
+            text = (
+                f"Perform a zero-snooping 250-day CN pattern falsification check on {pat_clause} "
+                f"(cost_bps={bps_val:g}{excl_clause}):\n"
+                "1. Call `alphasift_list_patterns` (include_experimental=true) and `alphasift_replay_patterns` "
+                f"with cost_bps={bps_val:g}"
+                f"{f', patterns=[{pattern!r}]' if pattern else ''}"
+                f"{f', exclude_regimes={excl_list!r}' if excl_list else ''}.\n"
+                "2. Report unconditional T+5/T+10 excess returns vs CSI300 under next_open fills (excluding untradable limit-ups), Newey-West t-stat, and BH-FDR q-value.\n"
+                "3. Highlight H1->H2 purged walk-forward regime gating and overhead-supply (<15% vs >=35%) monotonicity; explicitly mute any slice with <15 active days.\n"
+                "4. Clearly state whether each pattern remains `experimental` (observational only) or graduated `active`."
+            )
+            return {"description": spec["description"], "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+        if name == "rules_vs_ai_attribution":
+            market = (_prompt_arg_str(args, "market", max_len=12) or "cn").lower()
+            try:
+                get_market(market)
+            except ValueError as exc:
+                raise _RPCParamError(-32602, str(exc)) from exc
+            strategy = _prompt_arg_str(args, "strategy", max_len=64)
+            if strategy:
+                try:
+                    _validate_safe_strategy_name(strategy)
+                except ValueError as exc:
+                    raise _RPCParamError(-32602, str(exc)) from exc
+            strat_clause = f"focusing on strategy {strategy!r}" if strategy else "across all tracked strategies"
+            text = (
+                f"Audit whether AI re-ranking added or subtracted alpha versus deterministic YAML rules in market={market!r} ({strat_clause}):\n"
+                f"1. Call `alphasift_list_runs` (market={market!r}) and "
+                + ("`alphasift_daily_report`" if market == "cn" else f"`alphasift_markets_digest` (markets=[{market!r}])")
+                + ".\n"
+                + (
+                    f"2. Call `alphasift_get_strategy` for {strategy!r} to inspect its deterministic factor weights and sector caps.\n"
+                    if strategy
+                    else "2. Call `alphasift_list_strategies` (market=" + repr(market) + ") to map each strategy's style.\n"
+                )
+                + "3. Honestly separate strategies where AI re-ranking outperformed vs lagged deterministic rules, reporting sample sizes and whether paired-day thresholds (>=10 days) are met.\n"
+                "4. Highlight concrete added/dropped picks and any announcement red-flag <=35 score caps; do not cherry-pick winners."
+            )
+            return {"description": spec["description"], "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+        if name == "global_market_screen":
+            market = (_prompt_arg_str(args, "market", max_len=12) or "us").lower()
+            try:
+                get_market(market)
+            except ValueError as exc:
+                raise _RPCParamError(-32602, str(exc)) from exc
+            strategy = _prompt_arg_str(args, "strategy", max_len=64)
+            if strategy:
+                try:
+                    _validate_safe_strategy_name(strategy)
+                except ValueError as exc:
+                    raise _RPCParamError(-32602, str(exc)) from exc
+            raw_top = _prompt_arg_str(args, "top_n", max_len=8) or "10"
+            if not raw_top.isascii() or not raw_top.isdigit():
+                raise _RPCParamError(-32602, f"Prompt argument 'top_n' must be an integer 1-20, got {raw_top!r}")
+            top_n = int(raw_top)
+            if top_n < 1 or top_n > 20:
+                raise _RPCParamError(-32602, "Prompt argument 'top_n' must be between 1 and 20")
+            strat_step = (
+                f"2. Call `alphasift_screen` with strategy={strategy!r}, market={market!r}, max_output={top_n}, use_llm=false, explain_filters=true.\n"
+                if strategy
+                else f"2. Pick the most fitting strategy for market={market!r} from `alphasift_list_strategies`, then call `alphasift_screen` with max_output={top_n}, use_llm=false, explain_filters=true.\n"
+            )
+            text = (
+                f"Run a zero-API-key deterministic stock screen for market={market!r} (top {top_n} candidates):\n"
+                f"1. Call `alphasift_markets` (market={market!r}) and `alphasift_list_strategies` (market={market!r}) to verify session rules and eligible YAML strategies.\n"
+                f"{strat_step}"
+                "3. Summarize top candidates with ticker, sector, key factor scores, valuation/liquidity metrics, hard-filter funnel drop-offs, and sector diversification caps.\n"
+                "4. Explicitly report any upstream source degradation warnings and state that output is for quantitative research only."
+            )
+            return {"description": spec["description"], "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}
+
+        raise _RPCParamError(-32602, f"Unknown prompt: {name}")
+
     def _dispatch_method(self, method: str, params: dict[str, Any]) -> Any:
         if method == "initialize":
             return {
@@ -788,6 +1112,7 @@ class MCPServer:
                 "capabilities": {
                     "tools": {"listChanged": False},
                     "resources": {"subscribe": False, "listChanged": False},
+                    "prompts": {"listChanged": False},
                 },
                 "serverInfo": {"name": "alphasift", "version": __version__},
             }
@@ -796,9 +1121,10 @@ class MCPServer:
         if method == "tools/list":
             return {"tools": self._tools}
         if method == "tools/call":
-            tool_name = params.get("name")
-            if not isinstance(tool_name, str) or not tool_name.strip():
+            raw_tool_name = params.get("name")
+            if not isinstance(raw_tool_name, str) or not raw_tool_name.strip():
                 raise _RPCParamError(-32602, "Invalid params: missing tool name")
+            tool_name = raw_tool_name.strip()
             handler = self._handlers.get(tool_name)
             if handler is None:
                 raise _RPCParamError(-32602, f"Unknown tool: {tool_name}")
@@ -856,9 +1182,10 @@ class MCPServer:
                 ]
             }
         if method == "resources/read":
-            uri = params.get("uri")
-            if not isinstance(uri, str) or not uri.strip():
+            raw_uri = params.get("uri")
+            if not isinstance(raw_uri, str) or not raw_uri.strip():
                 raise _RPCParamError(-32602, "Invalid params: missing resource uri")
+            uri = raw_uri.strip()
             if uri == "alphasift://skill":
                 text = self._read_skill_markdown()
                 return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": text}]}
@@ -885,6 +1212,21 @@ class MCPServer:
                     ]
                 }
             raise _RPCParamError(-32602, f"Unknown resource URI: {uri}")
+        if method == "prompts/list":
+            return {"prompts": self._prompts}
+        if method == "prompts/get":
+            raw_prompt_name = params.get("name")
+            if not isinstance(raw_prompt_name, str) or not raw_prompt_name.strip():
+                raise _RPCParamError(-32602, "Invalid params: missing prompt name")
+            prompt_name = raw_prompt_name.strip()
+            if prompt_name not in self._prompt_specs:
+                raise _RPCParamError(-32602, f"Unknown prompt: {prompt_name}")
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            elif not isinstance(arguments, dict):
+                raise _RPCParamError(-32602, "Invalid params: prompt arguments must be an object")
+            return self._render_prompt(prompt_name, arguments)
         raise _RPCParamError(-32601, f"Method not found: {method}")
 
 
@@ -950,10 +1292,10 @@ def read_stdio_message(stream: BinaryIO) -> tuple[str, bytes] | None:
             headers[key_lower] = val_clean
         line = _read_bounded_line(stream, limit=_MAX_HEADER_BYTES)
         if not line:
-            return None
+            raise _FramingError("Truncated MCP headers", framing="headers")
 
     raw_len = headers.get("content-length")
-    if raw_len is None or not raw_len.isdigit():
+    if raw_len is None or not raw_len.isascii() or not raw_len.isdigit():
         raise _FramingError("Missing or invalid Content-Length header", framing="headers")
     length = int(raw_len)
     if length < 0 or length > _MAX_CONTENT_LENGTH:

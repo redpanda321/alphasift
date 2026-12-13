@@ -300,9 +300,15 @@ def main():
     op.add_argument("--explain", action="store_true", help="输出紧凑可读摘要")
 
     # serve
-    svp = sub.add_parser("serve", help="启动只读本地 JSON API，供 UI/agent 消费")
+    svp = sub.add_parser("serve", help="启动本地交互式工作台与只读 JSON API")
     svp.add_argument("--host", default="127.0.0.1", help="监听地址，默认 127.0.0.1")
     svp.add_argument("--port", type=int, default=8765, help="监听端口，默认 8765")
+
+    # ui
+    uip = sub.add_parser("ui", help="一键启动本地交互式量化选股工作台（默认自动打开浏览器）")
+    uip.add_argument("--host", default="127.0.0.1", help="监听地址，默认 127.0.0.1")
+    uip.add_argument("--port", type=int, default=8765, help="监听端口，默认 8765")
+    uip.add_argument("--no-open", action="store_true", help="启动服务但不自动打开浏览器")
 
     # mcp
     sub.add_parser("mcp", help="启动零依赖 STDIO MCP 服务器（供 Claude Code / Cursor / Codex / OpenClaw 调用）")
@@ -513,6 +519,15 @@ def main():
     ntfy_test.add_argument("--dry-run", action="store_true", help="演练流程，不发送实际 HTTP 请求")
     ntfy_test.add_argument("--json", action="store_true", help="以 JSON 输出")
 
+    chkp = sub.add_parser("check", help="单股三维体检：行情/K线、全策略硬过滤命中与失败原因、形态与公告排雷")
+    chkp.add_argument("code", help="股票代码（如 600519 / 000001 / NVDA / 0700.HK）")
+    chkp.add_argument("--market", default="cn", help="市场代码：cn/us/hk/jp/kr/tw/in（默认 cn）")
+    chkp.add_argument("--pack-dir", default=None, help="A 股离线日线包目录（默认自动读取 data/pack/cn）")
+    chkp.add_argument("--announcements", action="store_true", help="A 股开启实时公告负面关键词排查")
+    chkp.add_argument("--no-live", action="store_true", help="仅使用离线日线包与本地历史运行记录，不发网络请求")
+    chkp.add_argument("--runs-limit", type=int, default=30, help="检索最近 N 条本地已保存运行记录（默认 30）")
+    chkp.add_argument("--json", action="store_true", help="以严格 JSON 输出完整诊断结果")
+
     args = parser.parse_args()
     _apply_env_file_args(args.env_file)
 
@@ -564,6 +579,27 @@ def main():
             print("\n".join(screen_result_to_jsonl(result)))
         else:
             print(dumps_strict_json(asdict(result), indent=2))
+
+    elif args.command == "check":
+        from alphasift.diagnose import diagnose_stock, render_diagnosis_markdown
+
+        config = Config.from_env()
+        try:
+            diag = diagnose_stock(
+                args.code,
+                market=args.market,
+                config=config,
+                pack_dir_override=Path(args.pack_dir) if args.pack_dir else None,
+                include_announcements=bool(args.announcements),
+                allow_live_fetch=not bool(args.no_live),
+                runs_limit=args.runs_limit,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.json:
+            print(dumps_strict_json(diag, indent=2))
+        else:
+            print(render_diagnosis_markdown(diag))
 
     elif args.command == "markets":
         from alphasift.markets import MARKETS, get_market
@@ -821,6 +857,10 @@ def main():
     elif args.command == "serve":
         config = Config.from_env()
         serve_api(config, host=args.host, port=args.port)
+
+    elif args.command == "ui":
+        config = Config.from_env()
+        serve_api(config, host=args.host, port=args.port, open_browser=not args.no_open)
 
     elif args.command == "mcp":
         from alphasift.mcp import serve_mcp
@@ -1738,10 +1778,15 @@ def _strategy_match_criteria_from_args(args) -> dict[str, object]:
     return criteria
 
 
-def _parse_daily_required(value: str) -> bool | None:
-    if value == "true":
+def _parse_daily_required(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    cleaned = str(value).strip().lower()
+    if cleaned in {"true", "1", "yes"}:
         return True
-    if value == "false":
+    if cleaned in {"false", "0", "no"}:
         return False
     return None
 
@@ -1791,12 +1836,13 @@ def _format_match_criteria(criteria: dict[str, object]) -> str:
 
 
 def _format_match_tokens(values: object, *, limit: int = 6) -> str:
-    if not isinstance(values, list):
+    if not isinstance(values, (list, tuple)):
         return "-"
-    shown = [str(item) for item in values[:limit]]
+    eff_limit = max(1, safe_int(limit, default=6))
+    shown = [str(item) for item in values[:eff_limit]]
     if not shown:
         return "-"
-    suffix = f",+{len(values) - limit}" if len(values) > limit else ""
+    suffix = f",+{len(values) - eff_limit}" if len(values) > eff_limit else ""
     return ",".join(shown) + suffix
 
 
@@ -1839,8 +1885,15 @@ def _format_required_strategy_fields(
 
 
 def _format_limited_csv(values: list[str], *, limit: int) -> str:
-    shown = values[:limit]
-    suffix = f",+{len(values) - limit}" if len(values) > limit else ""
+    if isinstance(values, str):
+        items = [values]
+    elif isinstance(values, (list, tuple)):
+        items = list(values)
+    else:
+        return "-"
+    eff_limit = max(1, safe_int(limit, default=8))
+    shown = [str(item) for item in items[:eff_limit]]
+    suffix = f",+{len(items) - eff_limit}" if len(items) > eff_limit else ""
     return ",".join(shown) + suffix
 
 
@@ -2367,24 +2420,31 @@ def _fmt_optional_float(value: float | None) -> str:
 
 
 def _format_audit_explain(result: dict) -> str:
-    profile = result.get("profile_coverage", {})
+    if not isinstance(result, dict):
+        return ""
+    raw_profile = result.get("profile_coverage")
+    profile = raw_profile if isinstance(raw_profile, dict) else {}
+    strat_count = result.get("strategy_count")
     lines = [
         f"project={result.get('project')} positioning={result.get('positioning')}",
-        f"strategies={result.get('strategy_count')} categories={result.get('categories')}",
+        f"strategies={strat_count} categories={result.get('categories')}",
         "profile_coverage="
         + ", ".join(
-            f"{name}:{item.get('configured')}/{result.get('strategy_count')}"
+            f"{name}:{(item.get('configured') if isinstance(item, dict) else 0)}/{strat_count}"
             for name, item in profile.items()
         ),
     ]
     lines.append("strengths:")
-    for item in result.get("strengths", []):
-        lines.append(f"- [{item.get('area')}] {item.get('message')}")
+    strengths = result.get("strengths")
+    for item in strengths if isinstance(strengths, (list, tuple)) else []:
+        if isinstance(item, dict):
+            lines.append(f"- [{item.get('area')}] {item.get('message')}")
 
-    findings = result.get("strategy_findings", [])
-    if findings:
+    findings = result.get("strategy_findings")
+    finding_items = [item for item in findings if isinstance(item, dict)] if isinstance(findings, (list, tuple)) else []
+    if finding_items:
         lines.append("strategy_findings:")
-        for item in findings:
+        for item in finding_items:
             lines.append(
                 f"- [{item.get('severity')}] {item.get('strategy')} "
                 f"{item.get('area')}: {item.get('message')} "
@@ -2392,14 +2452,17 @@ def _format_audit_explain(result: dict) -> str:
             )
 
     lines.append("project_gaps:")
-    for item in result.get("project_gaps", []):
-        lines.append(
-            f"- [{item.get('severity')}] {item.get('area')}: "
-            f"{item.get('message')} next={item.get('recommendation')}"
-        )
+    gaps = result.get("project_gaps")
+    for item in gaps if isinstance(gaps, (list, tuple)) else []:
+        if isinstance(item, dict):
+            lines.append(
+                f"- [{item.get('severity')}] {item.get('area')}: "
+                f"{item.get('message')} next={item.get('recommendation')}"
+            )
 
     lines.append("next_priorities:")
-    for item in result.get("next_priorities", []):
+    priorities = result.get("next_priorities")
+    for item in priorities if isinstance(priorities, (list, tuple)) else []:
         lines.append(f"- {item}")
     return "\n".join(lines)
 
@@ -2652,8 +2715,12 @@ def _industry_cache_history_records(
     *,
     generated_at: str,
 ) -> list[dict[str, object]]:
+    if not isinstance(mapping, dict):
+        return []
     grouped: dict[str, dict[str, object]] = {}
     for code, item in mapping.items():
+        if not isinstance(item, dict):
+            continue
         summaries = _split_board_heat_summary(item.get("board_heat_summary", ""))
         heat_score = _safe_float(item.get("board_heat_score"))
         for summary in summaries:
@@ -2693,24 +2760,35 @@ def _safe_float(value: object) -> float | None:
     return normalize_safe_float(value)
 
 
-def _apply_env_file_args(env_files: list[str] | None) -> None:
-    if not env_files:
+def _apply_env_file_args(env_files: list[str] | str | None) -> None:
+    if not env_files or isinstance(env_files, bool):
+        return
+    raw_items = [env_files] if isinstance(env_files, str) else list(env_files)
+    cleaned_new = [str(item).strip() for item in raw_items if isinstance(item, (str, Path)) and str(item).strip()]
+    if not cleaned_new:
         return
     existing = os.environ.get("ALPHASIFT_ENV_FILES", "")
     items = [item for item in existing.split(os.pathsep) if item]
-    items.extend(env_files)
-    os.environ["ALPHASIFT_ENV_FILES"] = os.pathsep.join(items)
+    items.extend(cleaned_new)
+    os.environ["ALPHASIFT_ENV_FILES"] = os.pathsep.join(dict.fromkeys(items))
 
 
-def _parse_window_list(raw: str | None) -> list[int] | None:
+def _parse_window_list(raw: object) -> list[int] | None:
     if raw is None:
         return None
+    if isinstance(raw, bool):
+        raise ValueError("--window values must be positive integers")
+    if isinstance(raw, (list, tuple, set)):
+        tokens = [str(item).strip() for item in raw]
+    else:
+        tokens = [item.strip() for item in str(raw).split(",")]
     values: list[int] = []
     seen: set[int] = set()
-    for item in str(raw).split(","):
-        token = item.strip()
+    for token in tokens:
         if not token:
             continue
+        if "_" in token or not token.isascii() or not token.lstrip("+-").isdigit():
+            raise ValueError(f"Invalid --window value: {token}")
         try:
             value = int(token)
         except ValueError as exc:
@@ -2724,13 +2802,16 @@ def _parse_window_list(raw: str | None) -> list[int] | None:
     return sorted(values)
 
 
-def _split_csv_args(values: list[str] | None) -> list[str] | None:
-    if values is None:
+def _split_csv_args(values: list[str] | str | None) -> list[str] | None:
+    if values is None or isinstance(values, bool):
         return None
-    result = []
-    for value in values:
-        result.extend(item.strip() for item in value.split(",") if item.strip())
-    return result
+    raw_items = [values] if isinstance(values, str) else list(values)
+    result: list[str] = []
+    for value in raw_items:
+        if value is None or isinstance(value, bool):
+            continue
+        result.extend(item.strip() for item in str(value).split(",") if item.strip())
+    return list(dict.fromkeys(result))
 
 
 def _format_markets_explain(specs: list) -> str:
@@ -2769,8 +2850,19 @@ def _format_market_stats_explain(items: list) -> str:
         )
     if items:
         last = items[-1]
-        ladder = ", ".join(f"{k}板:{v}" for k, v in last.consecutive_board_ladder.items()) or "无"
-        lines.append(f"ladder={ladder} reasons={'; '.join(last.regime_reasons)} policy={last.usage_policy}")
+        raw_ladder = getattr(last, "consecutive_board_ladder", None)
+        ladder = (
+            ", ".join(f"{k}板:{v}" for k, v in raw_ladder.items())
+            if isinstance(raw_ladder, dict) and raw_ladder
+            else "无"
+        )
+        raw_reasons = getattr(last, "regime_reasons", None)
+        reasons_txt = (
+            "; ".join(str(r) for r in raw_reasons)
+            if isinstance(raw_reasons, (list, tuple))
+            else str(raw_reasons or "")
+        )
+        lines.append(f"ladder={ladder} reasons={reasons_txt} policy={last.usage_policy}")
     return "\n".join(lines)
 
 
@@ -2820,33 +2912,49 @@ def _load_daily_report_runs(
 
 
 def _format_radar_doctor_explain(payload: dict) -> str:
-    pk = payload.get("pack") or {}
-    pt = payload.get("patterns") or {}
-    nt = payload.get("notify") or {}
-    llm = payload.get("llm") or {}
+    if not isinstance(payload, dict):
+        return ""
+    raw_pk = payload.get("pack")
+    pk = raw_pk if isinstance(raw_pk, dict) else {}
+    raw_pt = payload.get("patterns")
+    pt = raw_pt if isinstance(raw_pt, dict) else {}
+    raw_nt = payload.get("notify")
+    nt = raw_nt if isinstance(raw_nt, dict) else {}
+    raw_llm = payload.get("llm")
+    llm = raw_llm if isinstance(raw_llm, dict) else {}
+    raw_channels = nt.get("configured_channels")
+    channels = [str(ch) for ch in raw_channels] if isinstance(raw_channels, (list, tuple)) else []
     lines = [
         f"radar_doctor status={payload.get('status')} pack_valid={pk.get('valid')} "
         f"pack_date={pk.get('trade_date')} expected={pk.get('expected_trade_date')} fresh={pk.get('fresh')}",
         f"patterns total={pt.get('total')} active={pt.get('active_count')} "
         f"experimental={pt.get('experimental_count')} sync_ok={pt.get('mirror_sync_ok')}",
-        f"notify channels={','.join(nt.get('configured_channels') or []) or 'none'} "
+        f"notify channels={','.join(channels) or 'none'} "
         f"llm={llm.get('ai_track_mode')}",
     ]
-    for rec in payload.get("recommendations") or []:
+    raw_recs = payload.get("recommendations")
+    recs = raw_recs if isinstance(raw_recs, (list, tuple)) else ([raw_recs] if isinstance(raw_recs, str) and raw_recs.strip() else [])
+    for rec in recs:
         lines.append(f"  recommendation: {rec}")
     return "\n".join(lines)
 
 
 def _format_daily_report_explain(report: dict) -> str:
+    if not isinstance(report, dict):
+        return ""
     lines = [
-        report.get("im_card_markdown", ""),
+        str(report.get("im_card_markdown") or ""),
         f"--- im_card_chars={report.get('im_card_chars')} schema=DailyReport v{report.get('schema_version')}",
     ]
     push = report.get("push")
     if isinstance(push, dict):
+        skipped = push.get("skipped")
+        errors = push.get("errors")
+        skipped_cnt = len(skipped) if isinstance(skipped, (list, tuple)) else 0
+        errors_cnt = len(errors) if isinstance(errors, (list, tuple)) else 0
         lines.append(
             f"push status={push.get('status')} sent={push.get('sent')} "
-            f"skipped={len(push.get('skipped') or [])} errors={len(push.get('errors') or [])}"
+            f"skipped={skipped_cnt} errors={errors_cnt}"
         )
     return "\n".join(lines)
 

@@ -240,3 +240,117 @@ def test_build_strategy_cards_from_parts_scrubs_nonfinite_and_bool_metrics():
     assert len(attn) == 1
     assert attn[0]["performance_score"] is None
     assert payload["lanes"]["performance_leaders"]["cards"][0]["name"] == "s_ok"
+
+
+def test_strategy_cards_guards_malformed_containers_string_regimes_and_elapsed_days():
+    import json
+    from alphasift.jsonutil import dumps_strict_json
+    from alphasift.models import StrategyInfo
+    from alphasift.strategy_cards import build_strategy_cards_from_parts
+
+    strategy = StrategyInfo(
+        name="custom_strat",
+        display_name="Custom",
+        description="desc",
+        version="1.0",
+        category="trend",
+        tags=[None, "nan", "trend"],  # type: ignore[list-item]
+        market_scope=["cn"],
+        style={"market_regime": "bull", "ui_badge": float("nan")},  # type: ignore[dict-item]
+        data_requirements=["snapshot"],
+        requires_daily_features=False,
+        required_snapshot_fields=[],
+        required_daily_fields=[],
+        active_filters=[],
+        factor_weights={"pe": float("nan"), "pb": True, "yield": 0.6},
+        profile_keys={},
+    )
+    payload = build_strategy_cards_from_parts(
+        [strategy],
+        strategy_coverage=["not-a-dict", {"strategy": "custom_strat", "status": float("nan"), "snapshot_missing_fields": [None, "nan", "pb"]}],  # type: ignore[list-item]
+        run_history_summary={"strategies": "bad-not-list"},  # type: ignore[arg-type]
+        performance_summary={
+            "strategies": [
+                "bad-entry",
+                {
+                    "strategy": "custom_strat",
+                    "latest_elapsed_days": True,
+                    "latest_run_id": float("nan"),
+                    "outcome": float("nan"),
+                    "next_actions": [None, "nan", "Keep monitoring"],
+                    "recent_evaluations": "bad-str",
+                },
+            ]
+        },
+        strategy_filter=float("nan"),  # type: ignore[arg-type]
+    )
+    card = payload["cards"][0]
+    assert payload["strategy_filter"] == ""
+    assert card["tags"] == ["trend"]
+    assert card["use_case"]["market_regime"] == ["bull"]
+    assert card["use_case"]["ui_badge"] == ""
+    assert card["scoring"]["factor_weights"] == {"yield": 0.6}
+    assert card["readiness"]["status"] == "skipped"
+    assert card["readiness"]["snapshot_missing_fields"] == ["pb"]
+    assert card["performance"]["latest_elapsed_days"] is None
+    assert card["performance"]["latest_run_id"] == ""
+    assert card["performance"]["outcome"] == "insufficient_data"
+    assert card["performance"]["next_actions"] == ["Keep monitoring"]
+    assert card["performance"]["recent_evaluations"] == []
+    assert card["history"]["recent_runs"] == []
+    json.loads(dumps_strict_json(payload), parse_constant=lambda c: (_ for _ in ()).throw(AssertionError(c)))
+
+
+def test_strategy_cards_normalizes_whitespace_filter_negative_counts_and_jsonable(tmp_path):
+    from alphasift.models import StrategyInfo
+    from alphasift.strategy_cards import build_strategy_cards_from_parts, strategy_cards_to_jsonable
+
+    trimmed = build_strategy_cards(_config(tmp_path), strategy_name=" blue_chip_income ", live_data_check="false")  # type: ignore[arg-type]
+    assert trimmed["strategy_filter"] == "blue_chip_income"
+    assert [c["name"] for c in trimmed["cards"]] == ["blue_chip_income"]
+    assert trimmed["cards"][0]["readiness"]["live_data_check"] is False
+
+    blank = build_strategy_cards(_config(tmp_path), strategy_name="  NA  ")
+    assert blank["strategy_filter"] == ""
+    assert len(blank["cards"]) >= 10
+
+    strat = StrategyInfo(
+        name="custom_neg",
+        display_name=float("nan"),  # type: ignore[arg-type]
+        description="desc",
+        version="1.0",
+        category="value",
+        tags=["value"],
+        market_scope=["cn"],
+        style={"bad_float": float("nan")},
+        profile_keys={"k": [float("inf")]},
+        requires_daily_features="false",  # type: ignore[arg-type]
+    )
+    cards_payload = build_strategy_cards_from_parts(
+        [strat],
+        run_history_summary={"strategies": [{"strategy": "custom_neg", "run_count": -4}]},
+        performance_summary={
+            "strategies": [
+                {
+                    "strategy": "custom_neg",
+                    "evaluation_count": -2,
+                    "latest_elapsed_days": -3,
+                    "pick_count": -1,
+                }
+            ]
+        },
+        live_data_check="false",  # type: ignore[arg-type]
+    )
+    card = cards_payload["cards"][0]
+    assert card["display_name"] == ""
+    assert card["data"]["requires_daily_features"] is False
+    assert card["readiness"]["live_data_check"] is False
+    assert card["style"] == {"bad_float": None}
+    assert card["scoring"]["profile_keys"] == {"k": [None]}
+    assert card["history"]["run_count"] == 0
+    assert card["performance"]["evaluation_count"] == 0
+    assert card["performance"]["latest_elapsed_days"] is None
+    assert card["performance"]["pick_count"] == 0
+
+    assert strategy_cards_to_jsonable(StrategyInfo) == {}
+    assert strategy_cards_to_jsonable({"x": float("nan"), "y": Path("/tmp/a")}) == {"x": None, "y": str(Path("/tmp/a"))}
