@@ -132,11 +132,15 @@ def test_ai_track_isolation_timeout_resilience_and_pattern_board(tmp_path: Path,
     snap.attrs.update(market="cn", quote_date="2026-11-19", snapshot_source="sina")
     monkeypatch.setattr(track_record, "_fetch_market_snapshot", lambda m, s, c: snap)
 
+    monkeypatch.setenv("LLM_CANDIDATE_CONTEXT_ENABLED", "true")
+
     # AI fails on balanced_alpha (llm_ranked=False / timeout), succeeds on dual_low.
     def fake_screen(strategy, *, market, use_llm, **kwargs):
+        assert bool(kwargs.get("record_risk_control")) == use_llm
         if use_llm and strategy == "balanced_alpha":
             raise TimeoutError("llm timeout")
         if use_llm:
+            assert kwargs["candidate_context_trade_date"] == "2026-11-19"
             return ScreenResult(
                 strategy=strategy,
                 market=market,
@@ -542,3 +546,365 @@ assert(!distSvg.includes("NaN") && !distSvg.includes("Infinity") && !distSvg.inc
 """
     proc = subprocess.run([node, "-e", harness], input=js_src, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def test_track_record_page_guards_bool_flags_invalid_dates_and_safe_rel_paths() -> None:
+    import re
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    html = (Path(__file__).resolve().parents[1] / "scripts" / "track_record_page.html").read_text(encoding="utf-8")
+    scripts = re.findall(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", html, flags=re.DOTALL)
+    assert scripts
+    js_src = scripts[-1]
+
+    harness = """
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(0, "utf8");
+const start = src.indexOf("function finiteNum");
+const end = src.indexOf("function syncThemeBtn");
+assert(start !== -1 && end > start);
+new vm.Script(src);  // validate full page script syntax
+const ctx = {
+  state: { lang: "en" },
+  DIST_BUCKETS: [],
+  t: (k) => k,
+  esc: (s) => String(s),
+};
+const api = vm.runInNewContext(
+  src.slice(start, end) + "\\n;({ asBoolFlag, safeRelSitePath, localTime });",
+  ctx
+);
+assert.strictEqual(api.asBoolFlag(false), false);
+assert.strictEqual(api.asBoolFlag("false"), false);
+assert.strictEqual(api.asBoolFlag("no"), false);
+assert.strictEqual(api.asBoolFlag("0"), false);
+assert.strictEqual(api.asBoolFlag("true"), true);
+assert.strictEqual(api.asBoolFlag(1), true);
+assert.strictEqual(api.safeRelSitePath("site/manifest.sha256"), "site/manifest.sha256");
+assert.strictEqual(api.safeRelSitePath("javascript:alert(1)"), null);
+assert.strictEqual(api.safeRelSitePath("site/../secret"), null);
+assert.strictEqual(api.safeRelSitePath("/site/manifest.sha256"), null);
+assert.strictEqual(api.localTime(true), "–");
+assert.strictEqual(api.localTime("not-a-date"), "–");
+assert.notStrictEqual(api.localTime("2026-11-30T15:00:00Z"), "–");
+"""
+    proc = subprocess.run([node, "-e", harness], input=js_src, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def test_track_record_page_watchlist_ai_zones_and_share_card_helpers() -> None:
+    import re
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+
+    html = (Path(__file__).resolve().parents[1] / "scripts" / "track_record_page.html").read_text(encoding="utf-8")
+    for marker in ('id="btn-export-card"', 'id="watchlist-only-btn"', 'id="ai-zone-strip"', 'id="share-modal"', 'id="trust-cta-bar"'):
+        assert marker in html
+
+    scripts = re.findall(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", html, flags=re.DOTALL)
+    assert scripts
+    js_src = scripts[-1]
+
+    harness = """
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const src = fs.readFileSync(0, "utf8");
+const start = src.indexOf("function finiteNum");
+const end = src.indexOf("function syncThemeBtn");
+assert(start !== -1 && end > start);
+new vm.Script(src);
+const ctx = {
+  state: { lang: "zh" },
+  DIST_BUCKETS: [],
+  t: (k) => k,
+  esc: (s) => String(s),
+  mname: (m) => m.toUpperCase(),
+  rawSname: (s) => s,
+  rname: (_st, fb) => fb || "–",
+};
+const api = vm.runInNewContext(
+  src.slice(start, end) +
+    "\\n;({ normalizeWatchCode, parseWatchlistStorage, toggleWatchlistCode, filterRunsByWatchlist, buildAiVsRulesZones, buildTrustProofMetrics, buildShareBriefData, buildShareMarkdown });",
+  ctx
+);
+
+assert.strictEqual(api.normalizeWatchCode(" 000001 "), "000001");
+assert.strictEqual(api.normalizeWatchCode("nvda"), "NVDA");
+assert.strictEqual(api.normalizeWatchCode(true), "");
+assert.strictEqual(api.normalizeWatchCode("<script>"), "");
+
+const parsed = Array.from(api.parseWatchlistStorage('["000001", "000001", true, "bad code", "nvda"]'));
+assert.deepStrictEqual(parsed, ["000001", "NVDA"]);
+assert.deepStrictEqual(Array.from(api.parseWatchlistStorage("{broken")), []);
+
+const toggled = Array.from(api.toggleWatchlistCode(["000001"], "nvda"));
+assert.deepStrictEqual(toggled, ["NVDA", "000001"]);
+assert.deepStrictEqual(Array.from(api.toggleWatchlistCode(toggled, "NVDA")), ["000001"]);
+
+const filtered = api.filterRunsByWatchlist(
+  [
+    { strategy: "s1", picks: [{ code: "000001" }, { code: "000002" }] },
+    { strategy: "s2", picks: [{ code: "600519" }] },
+  ],
+  ["000001"]
+);
+assert.strictEqual(filtered.length, 1);
+assert.strictEqual(filtered[0].picks.length, 1);
+assert.strictEqual(filtered[0].picks[0].code, "000001");
+
+const scorecard = [
+  // Unpaired scorecard intentionally disagrees in sign with same-day paired track_comparison:
+  // buildAiVsRulesZones MUST ignore unpaired scorecard averages and use strictly paired windows.
+  { market: "cn", strategy: "capital_heat", track: "ai", windows: { "5": { evaluated: 25, average_excess_return_pct: 4.14, beat_rate: 0.68 } } },
+  { market: "cn", strategy: "capital_heat", track: "rules", windows: { "5": { evaluated: 65, average_excess_return_pct: -0.23, beat_rate: 0.54 } } },
+  { market: "cn", strategy: "blue_chip", track: "ai", windows: { "5": { evaluated: 20, average_excess_return_pct: -4.11, beat_rate: 0.20 } } },
+  { market: "cn", strategy: "blue_chip", track: "rules", windows: { "5": { evaluated: 50, average_excess_return_pct: 0.30, beat_rate: 0.62 } } },
+  { market: "us", strategy: "us_mom", track: "rules", windows: { "5": { evaluated: 30, average_excess_return_pct: 1.20, beat_rate: 0.60 } } },
+];
+const trackComparison = [
+  {
+    market: "cn",
+    strategy: "capital_heat",
+    common_days: 10,
+    windows: {
+      "5": {
+        paired_days: 5,
+        min_paired_days: 10,
+        sample_sufficient: false,
+        rules_matched: 25,
+        ai_matched: 25,
+        rules_excess_pct: 8.582,
+        ai_excess_pct: 4.1427,
+        ai_minus_rules_pct: null,
+      },
+    },
+  },
+  {
+    market: "cn",
+    strategy: "oversold_reversal",
+    common_days: 12,
+    windows: {
+      "5": {
+        paired_days: 11,
+        min_paired_days: 10,
+        sample_sufficient: true,
+        rules_matched: 55,
+        ai_matched: 55,
+        rules_excess_pct: 1.25,
+        ai_excess_pct: 2.75,
+        ai_minus_rules_pct: 1.50,
+      },
+    },
+  },
+];
+const zones = api.buildAiVsRulesZones(scorecard, trackComparison, "5");
+assert.strictEqual(zones.length, 2);
+// Sufficient paired strategy sorts first with unlocked diffPct
+assert.strictEqual(zones[0].strategy, "oversold_reversal");
+assert.strictEqual(zones[0].sampleSufficient, true);
+assert.strictEqual(zones[0].diffPct, 1.5);
+assert.strictEqual(zones[0].pairedDiffPct, 1.5);
+// Insufficient paired strategy uses strict paired bars (AI 4.14 vs Rules 8.58 -> pairedDiffPct -4.44, NOT fake +4.37!)
+// and keeps diffPct null until >=10 paired days
+assert.strictEqual(zones[1].strategy, "capital_heat");
+assert.strictEqual(zones[1].sampleSufficient, false);
+assert.strictEqual(zones[1].rules.excessPct, 8.58);
+assert.strictEqual(zones[1].ai.excessPct, 4.14);
+assert.strictEqual(zones[1].pairedDiffPct, -4.44);
+assert.strictEqual(zones[1].diffPct, null);
+
+const brief = api.buildShareBriefData(
+  { run_count: 390, markets: [{ id: "cn" }, { id: "us" }], scorecard, days: [{ date: "2026-12-04" }] },
+  { trade_date: "2026-12-04", market_regime: { regime_stage: "freezing", regime_stage_label: "冰点", advance_ratio_pct: 18.5, non_st_limit_up_count: 28, non_st_limit_down_count: 35 } },
+  "5",
+  "zh"
+);
+assert.strictEqual(brief.tradeDate, "2026-12-04");
+assert.strictEqual(brief.topRows.length, 3);
+assert.strictEqual(brief.bottomRow.strategy, "blue_chip");
+
+const mdZh = api.buildShareMarkdown(brief, "zh");
+assert(mdZh.includes("2026-12-04") && mdZh.includes("+4.14%") && mdZh.includes("-4.11%") && mdZh.includes("alphasift.zhulinsen.tech"));
+const mdEn = api.buildShareMarkdown(brief, "en");
+assert(mdEn.includes("AlphaSift Live Track Record") && mdEn.includes("Honest Lagging Strategy"));
+
+const proof = api.buildTrustProofMetrics(
+  {
+    run_count: 469,
+    days: [{ date: "2026-12-09" }, { date: "2026-12-08" }],
+    integrity: { manifest_path: "site/manifest.sha256", runs_sha256: "AbCdEf1234567890" },
+    track_comparison: trackComparison,
+  },
+  {
+    replay: {
+      patterns: [
+        { pattern: "p1", graduation: { passed: false } },
+        { pattern: "p2", graduation: { passed: false } },
+      ],
+    },
+  }
+);
+assert.strictEqual(proof.runCount, 469);
+assert.strictEqual(proof.dayCount, 2);
+assert.strictEqual(proof.manifestPath, "site/manifest.sha256");
+assert.strictEqual(proof.shortSha, "abcdef12");
+assert.strictEqual(proof.maxPairedDays, 11);
+assert.strictEqual(proof.unlockedCount, 1);
+assert.strictEqual(proof.patternPassed, 0);
+assert.strictEqual(proof.patternTotal, 2);
+
+const badProof = api.buildTrustProofMetrics(
+  { run_count: true, integrity: { manifest_path: "javascript:alert(1)", runs_sha256: "not-hex!" } },
+  null
+);
+assert.strictEqual(badProof.runCount, 0);
+assert.strictEqual(badProof.manifestPath, null);
+assert.strictEqual(badProof.shortSha, "");
+"""
+    proc = subprocess.run([node, "-e", harness], input=js_src, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+
+def test_attribution_uses_original_membership_before_outcome_filtering() -> None:
+    runs, outcomes = [], {}
+    for day, track, codes, values in (
+        ("2026-11-25", "rules", ["A", "B", "C"], {"A": 10, "B": "missing", "C": -1}),
+        ("2026-11-25", "ai", ["A", "B", "D"], {"A": "untradable_limit_up", "B": -8, "D": 2, "ghost": 99}),
+        ("2026-11-26", "rules", ["A"], {"A": 3}),
+        ("2026-11-26", "ai", ["B"], {"B": "pending"}),
+    ):
+        rid = f"{day}-{track}"
+        runs.append({
+            "run_id": rid, "market": "cn", "date": day, "track": track, "strategy": "dual_low",
+            "picks": [{"code": code} for code in codes],
+        })
+        outcomes[rid] = {"windows": {"5": {"picks": {
+            code: {"status": val} if isinstance(val, str) else {"status": "ok", "excess_return_pct": val}
+            for code, val in values.items()
+        }}}}
+    [row] = track_record.track_comparison(runs, outcomes)
+    window = row["windows"]["5"]
+    assert window["paired_days"] == 1
+    assert window["latest_paired_date"] == "2026-11-25"
+    assert row["windows"]["10"]["latest_paired_date"] is None
+    assert window["ai_minus_rules_pct"] is None
+    assert window["rules_excess_pct"] == 4.5
+    assert window["ai_excess_pct"] == -3
+    assert window["ai_unique_count"] == window["rules_dropped_count"] == 1
+    assert window["ai_unique_excess_pct"] == 2
+    assert window["rules_dropped_excess_pct"] == -1
+    cases = window["ai_case_studies"]
+    assert not cases["missed_by_ai"] and not cases["worst_ai_adds"]
+    assert cases["best_ai_adds"][0]["code"] == "D"
+    assert cases["best_ai_avoids"][0]["code"] == "C"
+
+
+def test_dashboard_daily_pair_attribution_and_share_link():
+    import re
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    html = (Path(__file__).resolve().parents[1] / "scripts" / "track_record_page.html").read_text(encoding="utf-8")
+    script = re.findall(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", html, flags=re.DOTALL)[-1]
+    # Run the dashboard without the DOM bootstrap, using its actual formatters and translations.
+    harness = r"""
+const assert = require("node:assert/strict");
+const row = { market: "cn", strategy: "dual_low" };
+const date = "2026-11-25";
+const pick = (code, excess, status = "ok") => ({
+  code, name: "<img src=x>", evaluation: { 5: { status, excess_return_pct: excess } },
+});
+const note = "Candidate context row errors: fund_flow: private-detail";
+const data = { date, runs: [
+  { ...row, date, track: "ai", picks: [pick("old", 90)] },
+  { ...row, date, track: "rules", picks: [pick("both", 3), pick("drop", -1), pick("blocked", 4)] },
+  { ...row, date, track: "ai", degradation_notes: [note, "LLM context truncated: ..."], picks: [
+    { ...pick("add", "5.0"), ranking_reason: "<script>unsafe</script>" },
+    pick("both", 3), pick("blocked", 7, "untradable_limit_up"),
+    pick("pending", 42, "pending"), pick("bad", true), pick("bad2", Infinity),
+  ] },
+  { ...row, market: "hk", date, track: "ai", picks: [pick("wrong", 100)] },
+]};
+const pair = buildDailyPair(data, row, date, "5");
+assert.equal(pair.rules.count, 3);
+assert.equal(pair.ai.count, 2);
+assert.equal(pair.delta, 2);
+assert.deepEqual(pair.groups.shared.map(p => p.a.code), ["both", "blocked"]);
+assert.deepEqual(pair.groups.dropped.map(p => p.r.code), ["drop"]);
+assert.equal(pair.groups.added[0].contribution, 2.5);
+const sum = Object.values(pair.groups).flat().reduce((q, item) => q + item.contribution, 0);
+assert(Math.abs(sum - pair.delta) < 1e-9);
+assert.equal(buildDailyPair(data, row, date, "10").delta, null);
+assert.equal(buildDailyPair(data, row, "2026-11-24", "5"), null);
+assert.equal(buildDailyPair({date, runs: data.runs.slice(0, 1)}, row, date, "5"), null);
+for (const lang of SUPPORTED_LANGS) {
+  state.lang = lang;
+  const html = dailyPairHtml(pair);
+  assert(html.includes("&lt;script&gt;") && !html.includes("<img"));
+  assert(html.includes(t("pair_trimmed")) && html.includes(t("pair_flow")));
+  assert(html.includes(t("st_untradable_title")) && html.includes(t("st_pending")));
+  assert(!/private-detail|Infinity|NaN|pair_/.test(html));
+  assert(html.includes("+2.00 " + t("pair_pp")));
+}
+const url = new URL(dailyPairUrl("https://example.org/fork/?q=private#home", "cn.dual_low", date, "10", "ja"));
+assert.equal(url.href, "https://example.org/fork/?pair=cn.dual_low&date=2026-11-25&win=10&lang=ja#daily-pair");
+global.window = {location: url};
+restoreQueryState();
+assert.equal(state.pairKey, "cn.dual_low");
+assert.equal(state.pairDate, date);
+assert.equal(state.compareWin, "10");
+assert.throws(() => loadDay("../bad"), /invalid date/);
+
+// Only share a matching pair, even after a slow response from a previous selection.
+const nodes = new Map();
+global.document = { getElementById(id) {
+  if (!nodes.has(id)) nodes.set(id, {});
+  return nodes.get(id);
+}};
+$("daily-pair").open = true;
+state.summary = { track_comparison: [row], days: [{date}] };
+state.compareWin = "5";
+(async () => {
+  state.dayCache[date] = Promise.resolve(data);
+  await renderDailyPair();
+  assert.equal($("pair-share").disabled, false);
+  let finish;
+  state.dayCache[date] = new Promise(resolve => { finish = resolve; });
+  const slow = renderDailyPair();
+  assert.equal($("pair-share").disabled, true);
+  state.dayCache[date] = Promise.resolve({date, runs: []});
+  await renderDailyPair();
+  finish(data);
+  await slow;
+  assert.equal($("pair-share").disabled, true);
+  assert($("pair-result").innerHTML.includes(t("pair_missing")));
+  state.dayCache[date] = Promise.reject(new Error("HTTP 404"));
+  await renderDailyPair();
+  assert.equal($("pair-share").disabled, true);
+  assert($("pair-result").textContent.includes("HTTP 404"));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        [node, "-"], input=script.rsplit("init();", 1)[0] + harness, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr + result.stdout

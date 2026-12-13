@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -423,3 +424,174 @@ def test_scorer_scrubs_nan_inf_bool_weights_and_infinite_observations():
     # Infinite pe/amount must not poison size/value/liquidity scores with Inf/NaN
     assert all(math.isfinite(float(v)) for v in out["factor_value_score"])
     assert all(math.isfinite(float(v)) for v in out["factor_liquidity_score"])
+    assert all(math.isfinite(float(v)) for v in out["factor_theme_heat_score"])
+
+    # Infinite intraday/60d changes, turnover, signal, volatility, and board heat must never produce Inf/NaN factor scores
+    extreme_df = pd.DataFrame([
+        {
+            "code": "300750",
+            "change_pct": float("inf"),
+            "change_60d": float("-inf"),
+            "turnover_rate": float("inf"),
+            "volume_ratio": float("-inf"),
+            "signal_score": float("inf"),
+            "volatility_20d_pct": float("inf"),
+            "max_drawdown_20d_pct": float("-inf"),
+            "atr_20_pct": float("inf"),
+            "daily_quality_score": float("-inf"),
+            "board_heat_score": float("inf"),
+            "board_heat_trend_score": float("inf"),
+            "board_heat_persistence_score": float("inf"),
+            "board_heat_cooling_score": float("inf"),
+        }
+    ])
+    extreme_out = compute_screen_scores(
+        extreme_df,
+        ScreeningConfig(
+            factor_weights={
+                "momentum": 0.2,
+                "reversal": 0.2,
+                "activity": 0.2,
+                "stability": 0.2,
+                "theme_heat": 0.2,
+            }
+        ),
+    )
+    for col in (
+        "screen_score",
+        "factor_momentum_score",
+        "factor_reversal_score",
+        "factor_activity_score",
+        "factor_stability_score",
+        "factor_theme_heat_score",
+    ):
+        val = float(extreme_out.loc[0, col])
+        assert math.isfinite(val), f"{col}={val}"
+
+
+def test_scorer_rejects_bool_numeric_cells_normalizes_status_and_na_topics():
+    from alphasift.scorer import explain_topic_alignment
+
+    df = pd.DataFrame([
+        {
+            "code": "600519",
+            "pe_ratio": True,
+            "pb_ratio": False,
+            "amount": True,
+            "macd_status": " Bullish ",
+            "rsi_status": " OverSold ",
+            "industry": "-",
+            "concepts": "N/A",
+            "board_heat_summary": "白酒:90",
+        },
+        {
+            "code": "000001",
+            "pe_ratio": 10.0,
+            "pb_ratio": 1.0,
+            "amount": 5e8,
+            "macd_status": "bullish",
+            "rsi_status": "oversold",
+            "industry": "白酒",
+            "concepts": "",
+            "board_heat_summary": "白酒:90",
+        },
+    ])
+    out = compute_screen_scores(
+        df,
+        ScreeningConfig(factor_weights={"value": 0.4, "momentum": 0.2, "reversal": 0.2, "topic_alignment": 0.2}),
+    )
+    # Boolean PE/PB/amount must coerce to NaN (na_score) rather than winning with 1.0 / 0.0
+    assert float(out.loc[0, "factor_value_score"]) < float(out.loc[1, "factor_value_score"])
+    assert float(out.loc[0, "factor_liquidity_score"]) == 20.0
+    # Normalized status labels match regardless of case/whitespace
+    assert float(out.loc[0, "factor_momentum_score"]) == float(out.loc[1, "factor_momentum_score"])
+    assert float(out.loc[0, "factor_reversal_score"]) == float(out.loc[1, "factor_reversal_score"])
+    # Placeholder industry "-" and concepts "N/A" must stay unassessed (50.0) instead of unmatched (-12)
+    assert float(out.loc[0, "factor_topic_alignment_score"]) == 50.0
+    align = explain_topic_alignment("-", "N/A", "白酒:90")
+    assert align["status"] == "unassessed"
+
+    empty_out = compute_screen_scores(df.iloc[0:0], ScreeningConfig())
+    assert empty_out.empty
+    assert pd.api.types.is_float_dtype(empty_out["factor_topic_alignment_score"])
+
+
+def test_scorer_handles_duplicate_columns_numpy_bool_and_none_config():
+    primary = pd.DataFrame([
+        {
+            "code": "600519",
+            "pe_ratio": np.bool_(True),
+            "pb_ratio": np.bool_(False),
+            "amount": np.bool_(True),
+            "change_pct": 2.0,
+            "macd_status": "bullish",
+            "rsi_status": "oversold",
+            "daily_quality_flags": "invalid_ohlc",
+            "industry": "白酒",
+            "concepts": "消费",
+            "board_heat_summary": "白酒:90",
+            "board_heat_score": 85.0,
+            "screen_score": 1.0,
+        },
+        {
+            "code": "000001",
+            "pe_ratio": 12.0,
+            "pb_ratio": 1.2,
+            "amount": 5e8,
+            "change_pct": 1.5,
+            "macd_status": "bearish",
+            "rsi_status": "overbought",
+            "daily_quality_flags": "",
+            "industry": "银行",
+            "concepts": "金融",
+            "board_heat_summary": "白酒:90",
+            "board_heat_score": 30.0,
+            "screen_score": 2.0,
+        },
+    ])
+    shadow = pd.DataFrame([
+        {
+            "pe_ratio": 5.0,
+            "pb_ratio": 0.5,
+            "amount": 9e9,
+            "change_pct": -9.0,
+            "macd_status": "bearish",
+            "rsi_status": "overbought",
+            "daily_quality_flags": "",
+            "industry": "银行",
+            "concepts": "金融",
+            "board_heat_summary": "半导体:95",
+            "board_heat_score": 10.0,
+            "screen_score": 99.0,
+        },
+        {
+            "pe_ratio": 500.0,
+            "pb_ratio": 40.0,
+            "amount": 1.0,
+            "change_pct": -9.0,
+            "macd_status": "bullish",
+            "rsi_status": "oversold",
+            "daily_quality_flags": "stale_cache",
+            "industry": "白酒",
+            "concepts": "白酒",
+            "board_heat_summary": "半导体:95",
+            "board_heat_score": 95.0,
+            "screen_score": 99.0,
+        },
+    ])
+    dup_df = pd.concat([primary, shadow], axis=1)
+    out = compute_screen_scores(dup_df, None)
+    default_out = compute_screen_scores(primary, ScreeningConfig())
+
+    assert len(out) == 2
+    assert list(out["factor_value_score"]) == list(default_out["factor_value_score"])
+    assert list(out["factor_liquidity_score"]) == list(default_out["factor_liquidity_score"])
+    assert list(out["factor_momentum_score"]) == list(default_out["factor_momentum_score"])
+    assert list(out["factor_reversal_score"]) == list(default_out["factor_reversal_score"])
+    assert list(out["factor_stability_score"]) == list(default_out["factor_stability_score"])
+    assert list(out["factor_topic_alignment_score"]) == list(default_out["factor_topic_alignment_score"])
+    # Object-dtype np.bool_ must coerce to NaN (na_score), never 1.0 or 0.0
+    assert float(out.iloc[0]["factor_liquidity_score"]) == 20.0
+    assert float(out.iloc[0]["factor_value_score"]) < float(out.iloc[1]["factor_value_score"])
+
+

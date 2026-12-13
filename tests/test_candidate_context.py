@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+import json
 import threading
 import time
 
@@ -183,7 +185,7 @@ def test_collect_candidate_context_enriches_legacy_cache(tmp_path):
     cache.write_text(
         """
         {
-          "cached_at": "2999-01-01T00:00:00",
+          "cached_at": "CURRENT_TIME",
           "row": {
             "code": "000001",
             "name": "平安银行",
@@ -191,7 +193,7 @@ def test_collect_candidate_context_enriches_legacy_cache(tmp_path):
             "context_summary": "新闻:旧摘要"
           }
         }
-        """,
+        """.replace("CURRENT_TIME", datetime.now().isoformat()),
         encoding="utf-8",
     )
     candidates = pd.DataFrame([{"code": "000001", "name": "平安银行"}])
@@ -538,6 +540,270 @@ def test_fund_flow_non_rate_limit_error_does_not_trip_cooldown(monkeypatch):
         reset_provider_cooldowns()
 
 
+def test_candidate_source_cache_recovers_partial_failure_without_extending_other_ttl(monkeypatch, tmp_path):
+    now = datetime(2026, 11, 25, 17, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(candidate_context, "_cn_now", lambda: now)
+    monkeypatch.delenv("LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK", raising=False)
+    calls = []
+
+    def fake_news(code, *, limit):
+        calls.append(("news", limit))
+        return "公司有订单"
+
+    def fake_announcement(code, *, limit):
+        calls.append(("announcement", limit))
+        if len(calls) == 2:
+            raise RuntimeError("token=secret")
+        return "股东拟减持3%"
+
+    monkeypatch.setattr(candidate_context, "fetch_stock_news_summary", fake_news)
+    monkeypatch.setattr(candidate_context, "fetch_stock_announcement_summary", fake_announcement)
+    df = pd.DataFrame([{"code": "600001"}])
+    options = dict(providers=["news", "announcements"], cache_dir=tmp_path, cache_ttl_hours=1)
+    rows, errors = collect_candidate_context(df, **options)
+    assert rows[0]["source_status"] == {"news": "ok", "announcement": "error"}
+    assert rows[0]["negative_event_flags"] == []
+    assert rows[0]["source_confidence"] == 0.5
+    assert errors and "secret" not in str(errors)
+    assert all("secret" not in p.read_text() for p in tmp_path.rglob("*.json"))
+    now += timedelta(minutes=4)
+    rows, errors = collect_candidate_context(df, **options, source_weights={"news": 1, "announcement": 3})
+    assert rows[0]["source_weight_score"] == 0.25
+    assert "announcement: cached error" in errors[0]
+    assert len(calls) == 2
+    now += timedelta(minutes=1)
+    rows, errors = collect_candidate_context(df, **options)
+    assert not errors
+    assert calls == [("news", 3), ("announcement", 3), ("announcement", 3)]
+    assert rows[0]["negative_event_flags"] == ["减持"]
+    assert rows[0]["source_count"] == 2 and rows[0]["source_confidence"] == 1.0
+    assert "负面风险:减持" in rows[0]["context_summary"]
+    now += timedelta(minutes=55)
+    collect_candidate_context(df, **options)
+    assert calls[3:] == [("news", 3)]
+    collect_candidate_context(df, providers=["announcement", "news"], cache_dir=tmp_path, news_limit=2)
+    assert calls[4:] == [("news", 2)]
+
+
+def test_candidate_source_cache_reuses_success_during_fund_flow_cooldown(monkeypatch, tmp_path):
+    now = datetime(2026, 11, 25, 17, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(candidate_context, "_cn_now", lambda: now)
+    monkeypatch.delenv("LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK", raising=False)
+    monkeypatch.setattr(candidate_context, "_PROVIDER_COOLDOWN_UNTIL", {})
+    calls = []
+
+    def fake_flow(code):
+        calls.append(code)
+        if len(calls) == 1:
+            raise TimeoutError("backend timed out")
+        return "主力净流入=5万"
+
+    monkeypatch.setattr(candidate_context, "fetch_stock_fund_flow_summary", fake_flow)
+    monkeypatch.setattr(candidate_context, "fetch_stock_news_summary", lambda code, limit: "新闻")
+    df = pd.DataFrame([{"code": "600001"}, {"code": "600002"}])
+    options = dict(providers=["news", "fund_flow"], cache_dir=tmp_path)
+    rows, errors = collect_candidate_context(df, **options)
+    assert {r["source_status"]["fund_flow"] for r in rows} == {"error", "cooldown"}
+    assert len(errors) == 2 and len(calls) == 1
+    rows, errors = collect_candidate_context(df, **options)
+    assert all(r["source_status"]["fund_flow"] == "cooldown" for r in rows)
+    assert errors == ["fund_flow: provider cooldown active (skipped 2 candidates)"]
+    assert len(calls) == 1
+    reset_provider_cooldowns()
+    now += timedelta(minutes=6)
+    rows, errors = collect_candidate_context(df, **options)
+    assert not errors and len(calls) == 3
+    assert all(r["source_status"]["fund_flow"] == "ok" for r in rows)
+    candidate_context._trip_provider_cooldown("fund_flow")
+    rows, errors = collect_candidate_context(df, providers=["fund_flow"], cache_dir=tmp_path)
+    assert not errors and len(calls) == 3 and all(r["source_count"] == 1 for r in rows)
+
+
+def test_candidate_cache_single_fill_empty_retry_and_cn_day_boundary(monkeypatch, tmp_path):
+    now = datetime(2026, 11, 25, 23, 50, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(candidate_context, "_cn_now", lambda: now)
+    calls = []
+
+    def fake_news(code, *, limit):
+        calls.append(code)
+        time.sleep(0.01)
+        return "" if len(calls) == 1 else "新闻"
+
+    monkeypatch.setattr(candidate_context, "fetch_stock_news_summary", fake_news)
+    df = pd.DataFrame([{"code": "600001"}] * 4)
+    options = dict(providers=["news"], cache_dir=tmp_path)
+    assert collect_candidate_context(df, **options) == ([], [])
+    assert len(calls) == 1
+    now += timedelta(minutes=6)
+    rows, errors = collect_candidate_context(df, **options)
+    assert not errors and len(rows) == 4 and len(calls) == 2
+    now += timedelta(minutes=5)
+    collect_candidate_context(df, **options)
+    assert len(calls) == 3
+    now -= timedelta(minutes=1)
+    collect_candidate_context(df, **options)
+    assert len(calls) == 4  # Reject future-dated observations even on the same day.
+    collect_candidate_context(df.head(1), cache_ttl_hours=0, **options)
+    assert len(calls) == 5
+
+
+def test_candidate_legacy_partial_cache_only_reuses_available_text(monkeypatch, tmp_path):
+    legacy = {
+        "cached_at": datetime.now(timezone.utc).isoformat(),
+        "row": {"code": "600001", "news": "回购", "fund_flow": "", "source_confidence": 0.5},
+    }
+    (tmp_path / "600001_news_fund_flow.json").write_text(json.dumps(legacy), encoding="utf-8")
+    monkeypatch.setattr(candidate_context, "fetch_stock_news_summary", lambda *a, **kw: "unexpected")
+    monkeypatch.setattr(candidate_context, "fetch_stock_fund_flow_summary", lambda code: "主力净流入=15万")
+    rows, errors = collect_candidate_context(
+        pd.DataFrame([{"code": "600001"}]), providers=["news", "fund_flow"], cache_dir=tmp_path,
+    )
+    assert not errors and rows[0]["news"] == "回购"
+    assert rows[0]["fund_flow"] == "主力净流入=15万" and rows[0]["source_confidence"] == 1.0
+
+
+def test_fund_flow_uses_latest_dated_observation_and_skips_empty_values(monkeypatch):
+    data = pd.DataFrame([
+        {"日期": "2026-12-10", "主力净流入-净额": "5万"},
+        {"日期": "2026-12-09", "主力净流入-净额": "3万"},
+    ])
+
+    class FakeAk:
+        @staticmethod
+        def stock_fund_flow_individual_hist_em(symbol):
+            return data
+
+    monkeypatch.setitem(__import__("sys").modules, "akshare", FakeAk)
+    assert fetch_stock_fund_flow_summary("600001") == "日期=2026-12-10，主力净流入-净额=5万"
+    data.at[0, "主力净流入-净额"] = "--"
+    assert fetch_stock_fund_flow_summary("600001") == ""
+
+
+def test_fund_flow_mismatch_expires_early_and_revalidates_cached_date(monkeypatch, tmp_path):
+    now = datetime(2026, 12, 10, 18, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(candidate_context, "_cn_now", lambda: now)
+    monkeypatch.delenv("LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK", raising=False)
+    days = iter(["2026-12-09", "2026-12-09", "2026-12-10"])
+    monkeypatch.setattr(candidate_context, "fetch_stock_fund_flow_summary",
+                        lambda code: f"日期={next(days)}，主力净流入=4万")
+    df = pd.DataFrame([{"code": "600001", "trade_date": "20261209"}])
+    options = dict(providers=["fund_flow"], cache_dir=tmp_path)
+    first, errors = collect_candidate_context(df, **options)
+    assert not errors and "2026-12-09" in first[0]["fund_flow"]
+    df.at[0, "trade_date"] = "20261210"
+    assert collect_candidate_context(df, **options) == ([], ["600001 fund_flow: date mismatch"])
+    assert "cached error" in collect_candidate_context(df, **options)[1][0]
+    now += timedelta(minutes=5)
+    retry, errors = collect_candidate_context(df, **options)
+    assert not errors and "2026-12-10" in retry[0]["fund_flow"]
+
+
+def test_verified_session_pins_undated_snapshots_and_rejects_stale_stocks(monkeypatch, tmp_path):
+    monkeypatch.setattr(candidate_context, "_PROVIDER_COOLDOWN_UNTIL", {})
+    monkeypatch.setattr(candidate_context, "fetch_stock_news_summary", lambda code, limit: "新闻")
+    monkeypatch.setattr(candidate_context, "fetch_stock_fund_flow_summary",
+                        lambda code: "日期=2026-12-09，主力净流入=7万")
+    fallback_dates = []
+
+    def fallback(code, quote_date, now):
+        fallback_dates.append(quote_date)
+        return ""
+
+    monkeypatch.setattr(candidate_context, "fallback_fund_flow", fallback)
+    df = pd.DataFrame([{"code": "600001"}])
+    opts = dict(providers=["news", "fund_flow"], cache_dir=tmp_path)
+    cached, _ = collect_candidate_context(df, **opts)
+    assert "fund_flow" in cached[0]
+    rows, errors = collect_candidate_context(df, **opts, trade_date="2026-12-10")
+    assert errors == ["600001 fund_flow: date mismatch"]
+    assert fallback_dates == ["2026-12-10"] and "fund_flow" not in rows[0]
+    df["trade_date"] = "20261209"
+    rows, errors = collect_candidate_context(df, **opts, trade_date="2026-12-10")
+    assert errors == ["600001 fund_flow: snapshot date mismatch"]
+    assert rows[0]["news"] == "新闻" and rows[0]["source_status"]["fund_flow"] == "error"
+    assert len(fallback_dates) == 1
+
+
+def test_same_day_fund_flow_backup_once_per_session_with_optional_credentials(monkeypatch, tmp_path):
+    from alphasift import tushare_flow
+
+    monkeypatch.setattr(tushare_flow, "_session", None)
+    monkeypatch.setattr(candidate_context, "_PROVIDER_COOLDOWN_UNTIL", {})
+    now = datetime(2026, 12, 10, 18, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(candidate_context, "_cn_now", lambda: now)
+    for var in ("TUSHARE_API_URL", "TUSHARE_HTTP_URL", "TUSHARE_API_TOKEN", "TUSHARE_TOKEN", "TUSHARE_TRADE_DATE",
+                "TUSHARE_FLOW_TOKEN", "LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK"):
+        monkeypatch.delenv(var, raising=False)
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"code": 0, "data": {
+                "fields": ["ts_code", "net_amount", "trade_date", "net_amount_rate"],
+                "items": [
+                    ["600001.SH", -2.5, "20261210", -1],
+                    ["000001.SZ", 0, "20261210", None],
+                    ["600002.SH", 123, "20261209", 4.0],
+                    ["600003.SH", "inf", "20261210", 4.0],
+                    ["600004.SZ", 12, "20261210", 4.0],
+                ],
+            }}
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        if len(calls) > 1:
+            raise RuntimeError("test-secret")
+        return Response()
+
+    monkeypatch.setattr(tushare_flow.requests, "post", post)
+    monkeypatch.setattr(candidate_context, "fetch_stock_fund_flow_summary", lambda code: "日期=2026-12-09，主力净流入=7万")
+    monkeypatch.setattr(candidate_context, "fetch_stock_news_summary", lambda code, limit: "新闻")
+    backup = tushare_flow.fallback_fund_flow
+    assert not backup("600001", "", now)
+    monkeypatch.setenv("LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK", "true")
+    assert not backup("600001", "", now)
+    monkeypatch.setenv("TUSHARE_TOKEN", "test-secret")
+    monkeypatch.setenv("TUSHARE_TRADE_DATE", "20261209")
+    assert not backup("600001", "", now)
+    monkeypatch.delenv("TUSHARE_TRADE_DATE")
+    assert not backup("600001", "2026-12-09", now)
+    assert not backup("600001", "", now.replace(hour=10))
+    monkeypatch.setenv("TUSHARE_API_URL", "https://gateway.invalid/")
+    assert not backup("600001", "", now)
+    monkeypatch.delenv("TUSHARE_API_URL")
+    assert not calls
+    # Actions can opt in without setting TUSHARE_TOKEN, which would also
+    # change config defaults for the market snapshot provider.
+    monkeypatch.delenv("TUSHARE_TOKEN")
+    monkeypatch.setenv("TUSHARE_FLOW_TOKEN", "test-secret")
+    df = pd.DataFrame({"code": ["600001", "000001", "600002", "600003", "600004"]})
+    df.attrs["quote_date"] = "2026-12-10"
+    options = dict(providers=["news", "fund_flow"], cache_dir=tmp_path)
+    rows, errors = collect_candidate_context(df, **options)
+    assert len(errors) == 5 and all("date mismatch" in e for e in errors)
+    assert len(calls) == 1
+    url, kwargs = calls[0]
+    assert url == "https://api.tushare.pro" and kwargs["allow_redirects"] is False
+    assert kwargs["json"]["params"] == {"trade_date": "20261210"} and kwargs["timeout"] == 5.0
+    assert "-2.5万元" in rows[0]["fund_flow"] and "-1.0%" in rows[0]["fund_flow"]
+    assert rows[0]["source_status"]["fund_flow"] == "fallback"
+    assert "0.0万元" in rows[1]["fund_flow"]
+    assert all("fund_flow" not in row for row in rows[2:])
+    candidate_context._trip_provider_cooldown("fund_flow")
+    rows, errors = collect_candidate_context(df, **options)
+    assert len(calls) == 1 and rows[0]["source_status"]["fund_flow"] == "fallback"
+    now += timedelta(days=1)
+    df.attrs["quote_date"] = "2026-12-11"
+    rows, errors = collect_candidate_context(df, **options)
+    assert len(calls) == 2 and all("fund_flow" not in row for row in rows)
+    assert sum("Tushare fallback unavailable" in e for e in errors) == 1
+    assert "test-secret" not in str(errors) and "test-secret" not in str(rows)
+    assert all("test-secret" not in p.read_text() for p in tmp_path.rglob("*.json"))
+
+
 def test_candidate_context_scrubs_nonfinite_and_bool_cooldown_and_weights():
     import math
 
@@ -566,3 +832,292 @@ def test_candidate_context_scrubs_nonfinite_and_bool_cooldown_and_weights():
         assert weights["quote"] == 0.0
     finally:
         reset_provider_cooldowns()
+
+
+def test_candidate_context_handles_na_names_duplicate_columns_tz_cache_and_bad_limits(
+    monkeypatch,
+    tmp_path,
+):
+    from datetime import datetime, timezone
+
+    # 1) Timezone-aware ISO cached_at + bool/NaN enrichment fields should work cleanly
+    cache_file = tmp_path / "000001_news.json"
+    cache_file.write_text(
+        f"""
+        {{
+          "cached_at": "{datetime.now(timezone.utc).isoformat()}",
+          "row": {{
+            "code": "000001",
+            "name": "平安银行",
+            "news": "回购进展",
+            "source_weight_score": true,
+            "source_confidence": null
+          }}
+        }}
+        """,
+        encoding="utf-8",
+    )
+
+    # 2) Duplicate columns in akshare fund_flow should extract first scalar safely
+    class FakeAkshare:
+        @staticmethod
+        def stock_news_em(symbol, **_kwargs):
+            return pd.DataFrame(
+                [["标题A", "标题B", "2026-11-28"]],
+                columns=["新闻标题", "新闻标题", "发布时间"],
+            )
+
+        @staticmethod
+        def stock_individual_fund_flow(stock, market):
+            return pd.DataFrame(
+                [["2026-11-28", "100万", "200万"]],
+                columns=["日期", "主力净流入", "主力净流入"],
+            )
+
+    monkeypatch.setitem(__import__("sys").modules, "akshare", FakeAkshare)
+
+    candidates = pd.DataFrame([
+        {"code": "000001", "name": float("nan")},
+        {"code": "000002", "name": pd.NA},
+    ])
+    rows, errors = collect_candidate_context(
+        candidates,
+        max_rows=True,  # type: ignore[arg-type]
+        providers=["news", None, pd.NA],  # type: ignore[list-item]
+        news_limit=False,  # type: ignore[arg-type]
+        announcement_limit=-3,
+        cache_dir=tmp_path,
+        cache_ttl_hours=True,  # type: ignore[arg-type]
+    )
+    assert errors == []
+    assert [row["code"] for row in rows] == ["000001", "000002"]
+    assert rows[0]["source_weight_score"] == 1.0
+    assert rows[0]["source_confidence"] == 1.0
+    assert rows[1]["name"] == ""
+    assert "标题A" in str(rows[1]["news"])
+
+    flow_summary = candidate_context.fetch_stock_fund_flow_summary("000001")
+    assert flow_summary == "日期=2026-11-28，主力净流入=100万"
+    assert candidate_context._compress_text("abc", max_len=-5) == ""
+    assert candidate_context._compress_text("abc", max_len=False) == "abc"  # type: ignore[arg-type]
+    assert candidate_context._compress_text("abcdef", max_len=True) == "abcdef"  # type: ignore[arg-type]
+
+
+def test_market_news_guards_string_keys_markets_timeouts_and_bad_scalars(monkeypatch, tmp_path):
+    import json
+    from datetime import datetime, timezone
+    from alphasift.market_news import (
+        _clean_line,
+        _format_pub_time,
+        _resolve_search_keys,
+        _select_and_dedupe_news,
+        fetch_cn_market_news,
+        fetch_region_market_news,
+    )
+
+    assert _format_pub_time(float("nan")) == ""
+    assert _format_pub_time(True) == ""
+    assert _format_pub_time(1764201600.0) == _format_pub_time("1764201600")
+
+    assert _clean_line(float("nan")) == ""
+    assert _clean_line("hello", max_len=-3) == ""
+    assert _clean_line("hello", max_len=1) == "h"
+
+    assert _resolve_search_keys("tvly-a, tvly-b") == ["tvly-a", "tvly-b"]
+    assert _resolve_search_keys([None, "none", "tvly-a"]) == ["tvly-a"]  # type: ignore[list-item]
+
+    captured_calls: list[tuple[str, dict, float]] = []
+
+    class _SerpResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self):
+            return {
+                "news_results": [
+                    {
+                        "title": "US stocks gain cleanly",
+                        "snippet": "S&P 500 rises.",
+                        "date": "2026-11-28",
+                        "source": {"name": "Reuters"},
+                    }
+                ]
+            }
+
+    def fake_get(url: str, **kwargs):
+        captured_calls.append((url, kwargs.get("params") or {}, kwargs.get("timeout")))
+        return _SerpResp()
+
+    monkeypatch.setattr("alphasift.market_news.requests.get", fake_get)
+    rows1, srcs1 = fetch_region_market_news(
+        "us",
+        serpapi_keys=["serp-key"],
+        timeout_sec=float("nan"),
+    )
+    rows2, srcs2 = fetch_region_market_news(
+        [None, "us"],  # type: ignore[list-item]
+        serpapi_keys=["serp-key"],
+        timeout_sec=6.0,
+    )
+    assert srcs1 == ["Reuters"] and srcs2 == ["Reuters"]
+    assert rows1[0]["source"] == "Reuters"
+    assert captured_calls[0][1]["q"] == "US stock market S&P 500 Nasdaq closing highlights today"
+    assert captured_calls[1][1]["q"] == "US stock market S&P 500 Nasdaq closing highlights today"
+    assert captured_calls[0][2] == 6.0
+
+    deduped = _select_and_dedupe_news(
+        ["bad-item", {"title": float("nan")}, {"title": "央行降准利好股市"}],  # type: ignore[list-item]
+        limit=True,  # type: ignore[arg-type]
+    )
+    assert len(deduped) == 1 and deduped[0]["title"] == "央行降准利好股市"
+    assert _select_and_dedupe_news([{"title": "央行降准利好股市"}], limit=-1) == []
+
+    cache_file = tmp_path / "market_news_cn_2026-11-28.json"
+    cache_file.write_text(
+        json.dumps({
+            "cached_at": datetime.now(timezone.utc).isoformat(),
+            "items": [{"title": "盘后要闻汇总", "source": "Test"}],
+            "sources": "not-a-list",
+        }),
+        encoding="utf-8",
+    )
+    c_items, c_sources, c_errs = fetch_cn_market_news(
+        limit=3,
+        trade_date="2026-11-28",
+        cache_dir=tmp_path,
+    )
+    assert len(c_items) == 1 and c_sources == [] and c_errs == []
+
+
+def test_candidate_context_guards_scalar_providers_non_dict_weights_na_lists_and_unsafe_cache(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        candidate_context,
+        "fetch_stock_news_summary",
+        lambda code, limit=3, name="": f"{code} 新闻快讯",
+    )
+    monkeypatch.setattr(
+        candidate_context,
+        "fetch_stock_announcement_summary",
+        lambda code, limit=3: f"{code} 回购公告",
+    )
+    candidates = pd.DataFrame([{"code": "000001", "name": "平安银行"}])
+    rows, errors = collect_candidate_context(
+        candidates,
+        providers="news, announcements",
+        source_weights=["bad"],  # type: ignore[arg-type]
+    )
+    assert errors == []
+    assert len(rows) == 1
+    assert rows[0]["news"] == "000001 新闻快讯"
+    assert rows[0]["announcement"] == "000001 回购公告"
+    assert rows[0]["source_weight_score"] == 1.0
+
+    assert candidate_context._normalize_providers(True) == []
+    assert candidate_context._normalize_providers([" news, fundflow ", None, float("nan"), "nan"]) == [
+        "news",
+        "fund_flow",
+    ]
+
+    row: dict[str, object] = {
+        "news": float("nan"),
+        "announcement": ["回购", None, float("nan")],
+        "event_tags": [None, "nan", "回购增持"],
+        "negative_event_flags": [float("nan")],
+    }
+    candidate_context._ensure_context_row_enrichment(row)
+    assert row["event_tags"] == ["回购增持"]
+    assert row["negative_event_flags"] == []
+    assert row["announcement_categories"] == ["回购增持"]
+    assert row["source_confidence"] == 1.0
+    summary = str(row["context_summary"])
+    assert "回购" in summary
+    assert "nan" not in summary.lower()
+    assert "none" not in summary.lower()
+
+    assert candidate_context._cache_path("", "000001", ["news"]) is None
+    assert candidate_context._cache_path(True, "000001", ["news"]) is None
+    unsafe = candidate_context._cache_path(tmp_path, "../../evil", ["news/../bad"])
+    assert unsafe is not None
+    assert unsafe.parent == tmp_path
+    assert ".." not in unsafe.name
+
+
+def test_market_news_redacts_bare_tvly_tokens_survives_eastmoney_partial_fail_and_bad_cache_titles(
+    monkeypatch,
+    tmp_path,
+):
+    import json
+    from datetime import datetime, timezone
+    import pytest
+    from alphasift.market_news import (
+        _fetch_eastmoney_fast_news,
+        _read_news_cache,
+        _redact_text,
+        _resolve_search_keys,
+        fetch_region_market_news,
+    )
+
+    redacted = _redact_text(
+        'err tvly-secret_token_99 {"api_key": "abc123"} url=k%2F1',
+        secrets=("k/1",),
+    )
+    assert "tvly-secret_token_99" not in redacted
+    assert "abc123" not in redacted
+    assert "k%2F1" not in redacted
+    assert "tvly-***" in redacted
+
+    assert _resolve_search_keys(True) == []  # type: ignore[arg-type]
+    assert _resolve_search_keys(123) == []  # type: ignore[arg-type]
+    assert _resolve_search_keys(b"tvly-a") == []  # type: ignore[arg-type]
+    assert _resolve_search_keys({"k": "v"}) == []  # type: ignore[arg-type]
+    for bad_markets in (True, 123, b"us", {"us": 1}):
+        assert fetch_region_market_news(bad_markets) == ([], [])  # type: ignore[arg-type]
+
+    bad_cache = tmp_path / "market_news_cn_bad_titles.json"
+    bad_cache.write_text(
+        json.dumps({
+            "cached_at": datetime.now(timezone.utc).isoformat(),
+            "items": [{"title": "null"}, {"title": "NA"}, {"title": None}],
+        }),
+        encoding="utf-8",
+    )
+    assert _read_news_cache(bad_cache, ttl_hours=2) is None
+
+    class _Resp:
+        def __init__(self, body: dict):
+            self._body = body
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._body
+
+    def partial_get(url: str, **kwargs):
+        col = (kwargs.get("params") or {}).get("fastColumn")
+        if col == "103":
+            raise RuntimeError("col 103 transient timeout")
+        return _Resp({
+            "data": {
+                "fastNewsList": [
+                    {"title": "央行流动性投放支持市场稳定", "summary": "", "showTime": "2026-11-30 15:00:00"}
+                ]
+            }
+        })
+
+    monkeypatch.setattr("alphasift.market_news.requests.get", partial_get)
+    partial_rows = _fetch_eastmoney_fast_news(limit=4)
+    assert len(partial_rows) == 1
+    assert partial_rows[0]["title"] == "央行流动性投放支持市场稳定"
+
+    monkeypatch.setattr(
+        "alphasift.market_news.requests.get",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("all cols down")),
+    )
+    with pytest.raises(RuntimeError, match="all cols down"):
+        _fetch_eastmoney_fast_news(limit=4)
+

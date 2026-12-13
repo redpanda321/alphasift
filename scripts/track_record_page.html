@@ -289,6 +289,57 @@ main { max-width: 1280px; margin: 0 auto; padding: 24px 20px 72px; }
 .badge.ok-neutral { color: var(--status-ok); border-color: rgba(56, 189, 248, 0.35); background: var(--status-ok-soft); }
 .badge.pending { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); background: var(--warn-soft); }
 
+/* Above-the-Fold Proof & Quick-Action Ribbon */
+.trust-cta-bar {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.trust-proofs, .trust-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.proof-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  text-decoration: none;
+  transition: border-color 0.14s, color 0.14s;
+}
+.proof-pill:hover { border-color: var(--accent-hi); color: var(--ink); }
+.proof-pill.verified { border-color: rgba(56, 189, 248, 0.35); color: var(--status-ok); }
+.proof-pill.unlocked { border-color: rgba(16, 185, 129, 0.4); color: var(--down); }
+.cli-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s;
+}
+.cli-copy-btn:hover { border-color: var(--accent-hi); color: var(--ink); }
+
 /* Unified 4-Col Hairline KPI Strip */
 .kpi-strip {
   margin-top: 18px;
@@ -493,6 +544,78 @@ tr.pat-focus-row td:first-child { box-shadow: inset 3px 0 0 var(--accent-hi); fo
   border-radius: 7px; padding: 4px 8px; font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap;
 }
 .clear-search-btn:hover { color: var(--ink); border-color: var(--border-strong); }
+.watch-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: 0; padding: 0 4px 0 0; margin: 0;
+  cursor: pointer; color: var(--muted); font-size: 13px; line-height: 1;
+  vertical-align: -1px; transition: color 0.12s, transform 0.12s;
+}
+.watch-btn:hover { color: #f59e0b; transform: scale(1.12); }
+.watch-btn.watched { color: #f59e0b; }
+.watch-filter-btn[aria-pressed="true"] {
+  border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.14); color: #f59e0b; font-weight: 600;
+}
+tr.watch-hit td:first-child { box-shadow: inset 3px 0 0 #f59e0b; }
+
+/* AI Effective vs Lagging Zone Comparison */
+.ai-zone-wrap {
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+  padding: 12px 14px;
+}
+.ai-zone-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 10px;
+}
+.ai-zone-title { font-size: 13px; font-weight: 650; color: var(--ink); }
+.ai-zone-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px;
+}
+.ai-zone-card {
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;
+  cursor: pointer; transition: border-color 0.14s, transform 0.14s; text-align: left;
+  font-family: inherit; color: inherit; width: 100%; box-sizing: border-box;
+}
+.ai-zone-card:hover { border-color: var(--accent-hi); transform: translateY(-1px); }
+.ai-zone-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px; }
+.ai-zone-bar-row { display: grid; grid-template-columns: 46px 1fr 78px; align-items: center; gap: 7px; font-size: 11.5px; }
+.ai-zone-track { height: 6px; border-radius: 999px; background: var(--chip); overflow: hidden; }
+.ai-zone-fill { height: 100%; border-radius: 999px; }
+.ai-zone-fill.pos { background: var(--up); }
+.ai-zone-fill.neg { background: var(--down); }
+
+#daily-pair { margin: 0 0 12px; scroll-margin-top: 96px; }
+#daily-pair select { max-width: 100%; }
+.pair-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 10px; }
+.pair-group { min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 12px; font-size: 12.5px; overflow-wrap: anywhere; }
+.pair-pick { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+.pair-pick .dim { margin-top: 3px; line-height: 1.5; }
+#pair-result .sec-hint { margin-top: 10px; }
+#daily-pair .badge { white-space: normal; }
+
+/* Client-side Share Card Modal */
+.share-modal-backdrop {
+  position: fixed; inset: 0; z-index: 90; background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 14px;
+}
+.share-modal-backdrop[hidden] { display: none; }
+.share-modal {
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px;
+  max-width: 780px; width: 100%; max-height: calc(100vh - 28px); overflow: auto;
+  padding: 16px 18px; box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45); box-sizing: border-box;
+}
+.share-modal-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px;
+}
+.share-modal-head h3 { margin: 0; font-size: 15px; color: var(--ink); }
+.share-modal-sub { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+.share-canvas {
+  width: 100%; height: auto; display: block; border-radius: 10px;
+  border: 1px solid var(--border); background: #0b1020;
+}
+.share-modal-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px;
+}
 .wf-cli-btn {
   display: inline-flex; align-items: center; gap: 3px; margin-left: 5px; padding: 1px 6px;
   border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2);
@@ -630,6 +753,16 @@ details.sec-details > .sec-body { margin-top: 14px; padding-top: 12px; border-to
 .subhead { font-size: 13.5px; font-weight: 700; margin: 16px 0 8px; color: var(--ink); }
 .empty { padding: 20px; text-align: center; color: var(--muted); font-size: 12.5px; }
 
+.gh-short { display: none; }
+.star-callout {
+  margin-top: 12px; padding: 11px 14px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 14px; font-size: 12.5px; color: var(--muted);
+}
+.star-callout strong { color: var(--ink); }
+.star-callout-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
 footer {
   margin-top: 48px; padding: 20px 0 0; border-top: 1px solid var(--border);
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
@@ -663,7 +796,10 @@ footer {
   .action-btn .btn-lbl { display: none; }
 }
 @media (max-width: 460px) {
-  .github-btn span, #theme-toggle span { display: none; }
+  #theme-toggle span { display: none; }
+  .github-btn { padding: 4px 7px; font-size: 11px; }
+  .github-btn .gh-full { display: none; }
+  .github-btn .gh-short { display: inline; }
 }
 </style>
 </head>
@@ -700,11 +836,12 @@ footer {
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span class="btn-lbl" data-i18n="nav_ledger">原始账本</span>
       </a>
-      <a class="github-btn" href="https://github.com/ZhuLinsen/alphasift?utm_source=dashboard" target="_blank" rel="noopener" data-i18n-title="nav_github_title" title="前往 GitHub 点 Star 或 Fork 免费部署">
+      <a class="github-btn" href="https://github.com/ZhuLinsen/alphasift?utm_source=dashboard" target="_blank" rel="noopener" data-i18n-title="nav_github_title" title="在 GitHub 点亮 Star，追踪每日盘后实盘校准与新策略">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55 0-.27-.01-1.18-.02-2.14-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.79.55C20.21 21.39 23.5 17.08 23.5 12 23.5 5.65 18.35.5 12 .5z"/>
         </svg>
-        <span data-i18n="nav_github">Star 开源项目</span>
+        <span class="gh-full" data-i18n="nav_github">Star 开源项目</span>
+        <span class="gh-short" aria-hidden="true">Star</span>
       </a>
       <div class="lang-switch" id="lang-switch" role="group" aria-label="Language">
         <button type="button" data-lang="zh" aria-pressed="true">中</button>
@@ -725,6 +862,10 @@ footer {
       <div class="meta" id="meta"></div>
     </div>
     <div class="masthead-right">
+      <button type="button" class="action-btn" id="btn-export-card">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        <span data-i18n="btn_export_card">战报图卡</span>
+      </button>
       <button type="button" class="action-btn" id="btn-share">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
         <span data-i18n="btn_share">分享视图</span>
@@ -755,6 +896,7 @@ footer {
 
   <div class="stale-banner" id="stale-banner"></div>
   <div class="health-strip" id="health-strip"></div>
+  <div class="trust-cta-bar" id="trust-cta-bar" aria-live="polite"></div>
 
   <div class="kpi-strip" id="kpi-strip">
     <div class="kpi-cell"><div class="kpi-label" data-i18n="loading">加载中</div><div class="kpi-val">–</div><div class="kpi-foot" data-i18n="loading_sub">读取公开战绩与盘面统计…</div></div>
@@ -799,6 +941,13 @@ footer {
       <div class="pill-tabs" id="market-score-pills"></div>
     </div>
     <div class="panel scroll"><table id="scorecard"></table></div>
+    <div class="star-callout">
+      <span data-i18n="star_callout_text">公开 next_open 账本每日盘后自动校验更新。觉得有参考价值？点个 Star 追踪后续样本到期。</span>
+      <div class="star-callout-actions">
+        <a class="github-btn" href="https://github.com/ZhuLinsen/alphasift?utm_source=dashboard_leaderboard" target="_blank" rel="noopener" data-i18n="star_callout_btn">⭐ 点亮 GitHub Star</a>
+        <a class="action-btn" href="https://github.com/ZhuLinsen/alphasift/discussions?utm_source=dashboard_leaderboard" target="_blank" rel="noopener" data-i18n="star_callout_discuss">策略建议 / Discussions</a>
+      </div>
+    </div>
   </section>
 
   <!-- 03 · Cumulative Excess Trend -->
@@ -843,6 +992,7 @@ footer {
           <button type="button" data-mode="latest" aria-pressed="true" data-i18n="mode_latest">最新选股</button>
           <button type="button" data-mode="history" aria-pressed="false" data-i18n="mode_history">按日回看</button>
         </div>
+        <button type="button" class="action-btn watch-filter-btn" id="watchlist-only-btn" aria-pressed="false">☆ 自选 (0)</button>
         <select id="market-latest" data-i18n-aria="mkt_filter_aria" aria-label="市场筛选"></select>
         <select id="day" data-i18n-aria="day_filter_aria" aria-label="历史交易日" style="display:none;"></select>
         <input type="search" class="search-input" id="pick-search" data-i18n-placeholder="search_ph" data-i18n-aria="search_aria" placeholder="搜索代码 / 名称 / 行业 / 策略…" aria-label="过滤选股">
@@ -867,6 +1017,19 @@ footer {
       <div class="controls" style="margin-bottom:0;"><div class="seg" id="win-compare"></div></div>
     </div>
     <div id="track-compare-shell">
+      <details class="sec-details" id="daily-pair" hidden>
+        <summary class="sec-summary"><span class="sec-summary-left"><span data-i18n="pair_title">逐日换股归因</span><span class="badge ai" id="pair-window"></span></span></summary>
+        <div class="sec-body">
+          <div class="controls">
+            <select id="pair-strategy" data-i18n-aria="pair_title"></select>
+            <select id="pair-date" class="mono" data-i18n-aria="pair_date"></select>
+            <button type="button" id="pair-share" class="action-btn" data-i18n="pair_share" disabled>复制当日链接</button>
+            <a id="pair-source" target="_blank" rel="noopener" class="small" data-i18n="pair_source">当日记录 ↗</a>
+          </div>
+          <div id="pair-result" aria-live="polite"></div>
+        </div>
+      </details>
+      <div id="ai-zone-strip" style="margin-bottom: 12px;"></div>
       <div class="panel scroll" id="track-compare"></div>
       <div id="ai-attribution-cards" style="margin-top: 12px;"></div>
     </div>
@@ -904,9 +1067,27 @@ footer {
       <a href="site/feed.xml" target="_blank" rel="noopener" data-i18n="footer_rss">Atom RSS 订阅</a>
       <a id="footer-manifest-link" href="site/manifest.sha256" target="_blank" rel="noopener" style="display:none;">SHA-256</a>
       <a href="https://github.com/ZhuLinsen/alphasift/blob/main/README.md" target="_blank" rel="noopener" data-i18n="footer_readme">README 文档</a>
+      <a href="https://github.com/ZhuLinsen/alphasift/discussions?utm_source=dashboard" target="_blank" rel="noopener" data-i18n="footer_discussions">策略讨论与反馈</a>
     </div>
   </footer>
 </main>
+
+<div class="share-modal-backdrop" id="share-modal" role="dialog" aria-modal="true" aria-labelledby="share-modal-title" hidden>
+  <div class="share-modal">
+    <div class="share-modal-head">
+      <div>
+        <h3 id="share-modal-title" data-i18n="share_modal_title">AlphaSift 实时战报分享卡</h3>
+        <p class="share-modal-sub" data-i18n="share_modal_sub">纯本地生成 1200×675 实证战报图（无水印追踪，可直接发帖子/社群）</p>
+      </div>
+      <button type="button" class="action-btn" id="btn-close-share-modal" data-i18n="share_close">关闭</button>
+    </div>
+    <canvas id="share-card-canvas" class="share-canvas" width="1200" height="675"></canvas>
+    <div class="share-modal-actions">
+      <button type="button" class="action-btn" id="btn-copy-md" data-i18n="share_copy_md">复制 Markdown 摘要</button>
+      <button type="button" class="github-btn" id="btn-download-png" data-i18n="share_dl_png">下载 PNG 图片</button>
+    </div>
+  </div>
+</div>
 
 <script>
 const SUPPORTED_LANGS = ["zh", "en", "ja"];
@@ -928,7 +1109,10 @@ const I18N = {
     nav_ledger: "原始账本",
     nav_ledger_title: "查看 track-record 分支 Git 可审计原始运行日志",
     nav_github: "Star 开源项目",
-    nav_github_title: "前往 GitHub 点 Star 或 Fork 免费部署",
+    nav_github_title: "在 GitHub 点亮 Star，追踪每日盘后实盘校准与新策略",
+    star_callout_text: "公开 next_open 账本每日盘后自动校验更新。觉得有参考价值？点个 Star 追踪后续样本到期。",
+    star_callout_btn: "⭐ 点亮 GitHub Star",
+    star_callout_discuss: "策略建议 / Discussions",
     theme_aria: "切换明暗主题",
     theme_light: "亮色",
     theme_dark: "暗色",
@@ -939,6 +1123,36 @@ const I18N = {
     btn_deploy: "免费云端部署",
     btn_share: "分享视图",
     btn_copied: "已复制链接",
+    btn_export_card: "战报图卡",
+    share_modal_title: "AlphaSift 实时战报分享卡",
+    share_modal_sub: "纯本地生成 1200×675 实证战报图（无追踪，可直接发帖子/社群）",
+    share_dl_png: "下载 PNG 图片",
+    share_copy_md: "复制 Markdown 摘要",
+    share_md_copied: "已复制 Markdown",
+    share_close: "关闭",
+    watch_btn_lbl: "☆ 自选 ({n})",
+    watch_btn_hit: "★ 自选 {n} · 命中 {h}",
+    watch_add_aria: "加入自选",
+    watch_rem_aria: "移出自选",
+    watch_empty_tip: "自选列表为空：点击下方任意股票代码旁的 ☆ 即可保存在本地浏览器中追踪。",
+    watch_no_hit: "当前视图中暂无自选标的命中。",
+    ai_zone_title: "AI 重排 vs 纯规则同日配对图谱（T+{w} 严格同日超额）",
+    ai_zone_lead: "AI 领跑",
+    ai_zone_lag: "规则占优",
+    ai_zone_tie: "基本持平",
+    ai_zone_pending: "同日 {p}/{m} 日",
+    ai_zone_caveat: "同日配对 {p}/{m} 日（满 {m} 日解锁胜负结论）",
+    ai_zone_paired_ok: "严格同日配对 {p} 日",
+    ai_zone_rules_lbl: "纯规则",
+    ai_zone_ai_lbl: "AI 重排",
+    trust_sha_fmt: "SHA-256 存证 · {n} 次记录 ({h})",
+    trust_ledger_fmt: "Git 公开账本 · {n} 次记录",
+    trust_paired_prog: "AI vs 规则同日配对 {p}/{m} 日",
+    trust_paired_done: "AI vs 规则 10+ 日已解锁 ({u} 策略)",
+    trust_pat_fmt: "250 日经典 K 线实证 {p}/{t} 达标",
+    trust_fork_cta: "0 Key 免费推送",
+    trust_star_cta: "⭐ GitHub Star",
+    trust_cli_copied: "✓ 已复制安装命令",
     loading: "加载中",
     loading_sub: "读取公开战绩与盘面统计…",
     loading_consensus: "正在分析今日跨策略共识候选…",
@@ -980,6 +1194,7 @@ const I18N = {
     footer_report: "每日投研日报",
     footer_rss: "Atom RSS 订阅",
     footer_readme: "README 文档",
+    footer_discussions: "策略讨论与反馈",
     all_markets: "全部市场",
     meta_updated: "更新于",
     meta_runs_fmt: "{n} 次累计运行",
@@ -1087,6 +1302,22 @@ const I18N = {
     tc_empty_pending: "暂无到期的规则 vs AI 同日配对样本。",
     tc_cols: ["市场", "策略", "配对日/总共", "AI 缺失率", "选股重合度", "规则同日超额", "AI 同日超额", "AI − 规则 (T+{w})", "AI 独选超额", "AI 剔除超额"],
     tc_win_days: "胜出 {w}/{n}日",
+    pair_title: "逐日换股归因",
+    pair_date: "信号日期",
+    pair_share: "复制当日链接",
+    pair_source: "当日记录 ↗",
+    pair_missing: "这个信号日没有对应的双轨记录，请选择其他日期或策略。",
+    pair_delta: "单日差值（AI − 规则）",
+    pair_added: "AI 换入",
+    pair_dropped: "AI 换出",
+    pair_shared: "共同入选",
+    pair_pp: "个百分点",
+    pair_reason: "AI 当日理由",
+    pair_no_reason: "未记录 AI 当日理由",
+    pair_trimmed: "模型输入已截断",
+    pair_flow: "资金流采集曾报错",
+    pair_error: "候选信息采集曾报错",
+    pair_method: "按原始名单分组。个股显示相对基准的超额收益，两组各自等权计算有效结果（有效数 / 入选数）。各栏 Δ 为对单日差值的贡献，缺失、待定和不可成交均不计入均值。单日结果仅供复查。",
     tc_insuff: "样本不足 ({p}/{m})",
     tc_insuff_title: "需至少 {m} 个同日配对",
     n_picks_sm: "{n}只",
@@ -1203,7 +1434,10 @@ const I18N = {
     nav_ledger: "Raw Ledger",
     nav_ledger_title: "View Git-auditable raw run logs on track-record branch",
     nav_github: "Star on GitHub",
-    nav_github_title: "Star or Fork on GitHub for free daily Actions runs",
+    nav_github_title: "Star on GitHub to follow daily live T+N benchmarks and new strategies",
+    star_callout_text: "Live next_open ledger updates after every market close. Find the benchmark useful? Star to follow matured T+N outcomes.",
+    star_callout_btn: "⭐ Star on GitHub",
+    star_callout_discuss: "Discussions / Ideas",
     theme_aria: "Toggle light/dark theme",
     theme_light: "Light",
     theme_dark: "Dark",
@@ -1214,6 +1448,36 @@ const I18N = {
     btn_deploy: "Free Cloud Deploy",
     btn_share: "Share View",
     btn_copied: "Link Copied",
+    btn_export_card: "Share Card",
+    share_modal_title: "AlphaSift Live Track-Record Card",
+    share_modal_sub: "Client-side 1200×675 empirical brief PNG (ready for X, Reddit, HN & Discord)",
+    share_dl_png: "Download PNG",
+    share_copy_md: "Copy Markdown",
+    share_md_copied: "Markdown Copied",
+    share_close: "Close",
+    watch_btn_lbl: "☆ Watchlist ({n})",
+    watch_btn_hit: "★ Watchlist {n} · {h} Hit",
+    watch_add_aria: "Add to watchlist",
+    watch_rem_aria: "Remove from watchlist",
+    watch_empty_tip: "Your local watchlist is empty — click ☆ next to any ticker below to pin & track it.",
+    watch_no_hit: "None of your watchlisted tickers appeared in this view.",
+    ai_zone_title: "Same-Day Paired AI vs Rules Spectrum (T+{w} Excess)",
+    ai_zone_lead: "AI Ahead",
+    ai_zone_lag: "Rules Ahead",
+    ai_zone_tie: "Even",
+    ai_zone_pending: "{p}/{m} paired d",
+    ai_zone_caveat: "{p}/{m} same-day paired days (verdict unlocks at {m}d)",
+    ai_zone_paired_ok: "{p} same-day paired days",
+    ai_zone_rules_lbl: "Rules",
+    ai_zone_ai_lbl: "AI",
+    trust_sha_fmt: "SHA-256 Audited · {n} Runs ({h})",
+    trust_ledger_fmt: "Public Git Ledger · {n} Runs",
+    trust_paired_prog: "AI vs Rules Paired {p}/{m}d",
+    trust_paired_done: "AI vs Rules Unlocked ({u} strategies)",
+    trust_pat_fmt: "250D K-Line Audit: {p}/{t} Pass",
+    trust_fork_cta: "0-Key Daily Push",
+    trust_star_cta: "⭐ Star on GitHub",
+    trust_cli_copied: "✓ Command Copied",
     loading: "Loading",
     loading_sub: "Fetching audited track record & market breadth…",
     loading_consensus: "Aggregating cross-strategy consensus picks…",
@@ -1255,6 +1519,7 @@ const I18N = {
     footer_report: "Daily Research Brief",
     footer_rss: "Atom RSS Feed",
     footer_readme: "README",
+    footer_discussions: "Discussions",
     all_markets: "All Markets",
     meta_updated: "Updated",
     meta_runs_fmt: "{n} runs logged",
@@ -1362,6 +1627,22 @@ const I18N = {
     tc_empty_pending: "No matured Rules vs AI paired samples yet.",
     tc_cols: ["Market", "Strategy", "Paired/Common", "AI Missing", "Overlap", "Rules Excess", "AI Excess", "AI − Rules (T+{w})", "AI Added Excess", "AI Dropped Excess"],
     tc_win_days: "Won {w}/{n}d",
+    pair_title: "Daily selection changes",
+    pair_date: "Signal date",
+    pair_share: "Copy day link",
+    pair_source: "Daily record ↗",
+    pair_missing: "No matching pair of runs for this signal date. Select another date or strategy.",
+    pair_delta: "Daily gap (AI − Rules)",
+    pair_added: "Added by AI",
+    pair_dropped: "Dropped by AI",
+    pair_shared: "Selected by both",
+    pair_pp: "pp",
+    pair_reason: "AI rationale on the day",
+    pair_no_reason: "No AI rationale recorded",
+    pair_trimmed: "Model input truncated",
+    pair_flow: "Fund flow collection warning",
+    pair_error: "Candidate data collection warning",
+    pair_method: "Groups use the original lists. Each stock shows excess return over the benchmark. Each track equally weights its valid results (valid / selected), excluding pending, missing and blocked entries. Each Δ contributes to the single-day gap. One day is for review only.",
     tc_insuff: "Low N ({p}/{m})",
     tc_insuff_title: "Needs ≥{m} paired days",
     n_picks_sm: "{n}",
@@ -1478,7 +1759,10 @@ const I18N = {
     nav_ledger: "生ログ",
     nav_ledger_title: "track-record ブランチの Git 監査可能な生ログを表示",
     nav_github: "GitHub で Star",
-    nav_github_title: "GitHub で Star / Fork して無料自動実行",
+    nav_github_title: "GitHub で Star して毎日の T+N 実測更新をフォロー",
+    star_callout_text: "公開 next_open 台帳は毎営業日引け後に自動更新されます。検証に役立てば Star で継続フォローしてください。",
+    star_callout_btn: "⭐ GitHub で Star",
+    star_callout_discuss: "改善提案 / Discussions",
     theme_aria: "ライト／ダーク切替",
     theme_light: "ライト",
     theme_dark: "ダーク",
@@ -1489,6 +1773,36 @@ const I18N = {
     btn_deploy: "無料クラウド運用",
     btn_share: "URLコピー",
     btn_copied: "コピー済",
+    btn_export_card: "戦績カード",
+    share_modal_title: "AlphaSift ライブ戦績シェアカード",
+    share_modal_sub: "ブラウザ内で 1200×675 実績 PNG を生成（SNS・記事共有用）",
+    share_dl_png: "PNG を保存",
+    share_copy_md: "Markdown コピー",
+    share_md_copied: "コピー済",
+    share_close: "閉じる",
+    watch_btn_lbl: "☆ ウォッチ ({n})",
+    watch_btn_hit: "★ ウォッチ {n} · {h} 件",
+    watch_add_aria: "ウォッチリストに追加",
+    watch_rem_aria: "ウォッチリストから解除",
+    watch_empty_tip: "ウォッチリストは空です。銘柄横の ☆ を押すとブラウザに保存されます。",
+    watch_no_hit: "現在の表示内にウォッチ銘柄の該当はありません。",
+    ai_zone_title: "同日ペア AI 再ランク vs ルール比較（T+{w} 超過リターン）",
+    ai_zone_lead: "AI 優位",
+    ai_zone_lag: "ルール優位",
+    ai_zone_tie: "拮抗",
+    ai_zone_pending: "同日 {p}/{m} 日",
+    ai_zone_caveat: "同日ペア {p}/{m} 日（{m} 日達成で判定表示）",
+    ai_zone_paired_ok: "同日ペア {p} 日",
+    ai_zone_rules_lbl: "ルール",
+    ai_zone_ai_lbl: "AI",
+    trust_sha_fmt: "SHA-256 検証済 · {n} 回 ({h})",
+    trust_ledger_fmt: "公開 Git 台帳 · {n} 回",
+    trust_paired_prog: "AI vs ルール同日 {p}/{m} 日",
+    trust_paired_done: "AI vs ルール判定解放 ({u} 戦略)",
+    trust_pat_fmt: "250日チャート実証 {p}/{t} 合格",
+    trust_fork_cta: "0-Key 無料配信",
+    trust_star_cta: "⭐ GitHub Star",
+    trust_cli_copied: "✓ コマンドをコピー",
     loading: "読込中",
     loading_sub: "公開トラックレコードと市場データを読込中…",
     loading_consensus: "戦略間のコンセンサス候補を集計中…",
@@ -1530,6 +1844,7 @@ const I18N = {
     footer_report: "日次リサーチレポート",
     footer_rss: "Atom RSS 購読",
     footer_readme: "README",
+    footer_discussions: "ディスカッション",
     all_markets: "全市場",
     meta_updated: "更新日時",
     meta_runs_fmt: "累計 {n} 回実行",
@@ -1637,6 +1952,22 @@ const I18N = {
     tc_empty_pending: "満期到来のルール vs AI ペア標本はまだありません。",
     tc_cols: ["市場", "戦略", "ペア/共通日", "AI 欠損率", "重複率", "ルール超過", "AI 超過", "AI − ルール (T+{w})", "AI 独自超過", "AI 除外超過"],
     tc_win_days: "勝 {w}/{n}日",
+    pair_title: "日別の銘柄入れ替え",
+    pair_date: "シグナル日",
+    pair_share: "当日のリンクをコピー",
+    pair_source: "当日の記録 ↗",
+    pair_missing: "このシグナル日に両方の記録がありません。別の日付または戦略を選択してください。",
+    pair_delta: "当日の差（AI − ルール）",
+    pair_added: "AI が追加",
+    pair_dropped: "AI が除外",
+    pair_shared: "共通銘柄",
+    pair_pp: "ポイント",
+    pair_reason: "当日の AI 選定理由",
+    pair_no_reason: "当日の AI 選定理由は記録なし",
+    pair_trimmed: "モデル入力を短縮",
+    pair_flow: "資金フロー取得時に警告あり",
+    pair_error: "候補情報取得時に警告あり",
+    pair_method: "選定時のリストで分類し、各銘柄の対ベンチマーク超過リターンを表示。各組の有効データを等加重し（有効数 / 選定数）、保留・欠損・取引不可を除外。各欄の Δ は当日の差への寄与です。単日の結果は参考値です。",
     tc_insuff: "標本不足 ({p}/{m})",
     tc_insuff_title: "{m}日以上のペア比較が必要",
     n_picks_sm: "{n}件",
@@ -1891,6 +2222,9 @@ const state = {
   scoreMarket: "all",
   scoreSort: "excess",
   compareWin: "5",
+  pairKey: "",
+  pairDate: "",
+  pairReqId: 0,
   aiAttrFilter: "all",
   trendWin: "5",
   trendTrack: "both",
@@ -1902,6 +2236,8 @@ const state = {
   patFilter: "all",
   patFocus: "",
   searchQuery: "",
+  watchlist: [],
+  watchlistOnly: false,
   dayCache: {},
   currentDay: null,
   dayReqId: 0,
@@ -1978,6 +2314,24 @@ function nonNegInt(v, fallback = 0) {
   return n === null ? fallback : Math.max(0, Math.trunc(n));
 }
 
+function asBoolFlag(v) {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "number") return Number.isFinite(v) && v === 1;
+  if (typeof v === "string") {
+    const norm = v.trim().toLowerCase();
+    if (["true", "1", "yes", "on"].includes(norm)) return true;
+    if (["false", "0", "no", "off", ""].includes(norm)) return false;
+  }
+  return false;
+}
+
+function safeRelSitePath(v) {
+  if (typeof v !== "string") return null;
+  const cleaned = v.trim();
+  if (!cleaned || cleaned.startsWith("/") || cleaned.includes("..")) return null;
+  return /^site\/[A-Za-z0-9._/-]+$/.test(cleaned) ? cleaned : null;
+}
+
 function pct(v, digits = 2) {
   const n = finiteNum(v);
   if (n === null) return '<span class="dim">–</span>';
@@ -1997,10 +2351,269 @@ const num = (v, d = 2) => {
   return n === null ? '<span class="dim">–</span>' : n.toFixed(d);
 };
 const localTime = (iso) => {
-  if (!iso) return "–";
+  if (!iso || typeof iso === "boolean") return "–";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "–";
   const loc = state.lang === "en" ? "en-US" : state.lang === "ja" ? "ja-JP" : "zh-CN";
-  return new Date(iso).toLocaleString(loc, { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return dt.toLocaleString(loc, { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 };
+
+function normalizeWatchCode(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned || cleaned.length > 16) return "";
+  return /^[A-Z0-9._-]+$/.test(cleaned) ? cleaned : "";
+}
+
+function parseWatchlistStorage(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of parsed) {
+      const code = normalizeWatchCode(item);
+      if (code && !seen.has(code)) {
+        seen.add(code);
+        out.push(code);
+        if (out.length >= 60) break;
+      }
+    }
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
+
+function toggleWatchlistCode(list, code) {
+  const norm = normalizeWatchCode(code);
+  const base = Array.isArray(list) ? list.map(normalizeWatchCode).filter(Boolean) : [];
+  if (!norm) return base;
+  if (base.includes(norm)) return base.filter((c) => c !== norm);
+  return [norm, ...base].slice(0, 60);
+}
+
+function filterRunsByWatchlist(runs, watchList) {
+  const arr = Array.isArray(runs) ? runs : [];
+  const watchSet = new Set((Array.isArray(watchList) ? watchList : []).map(normalizeWatchCode).filter(Boolean));
+  if (!watchSet.size) return [];
+  const out = [];
+  for (const run of arr) {
+    if (!run || typeof run !== "object") continue;
+    const picks = Array.isArray(run.picks) ? run.picks : [];
+    const matched = picks.filter((p) => p && watchSet.has(normalizeWatchCode(String(p.code || ""))));
+    if (matched.length) out.push({ ...run, picks: matched });
+  }
+  return out;
+}
+
+function buildAiVsRulesZones(_scorecard, trackComparison, win) {
+  const w = String(win || "5");
+  const tc = Array.isArray(trackComparison) ? trackComparison : [];
+  const zones = [];
+  for (const item of tc) {
+    if (!item || typeof item !== "object") continue;
+    const mkt = typeof item.market === "string" ? item.market.trim() : "";
+    const strat = typeof item.strategy === "string" ? item.strategy.trim() : "";
+    if (!mkt || !strat) continue;
+    const wObj = (item.windows && item.windows[w]) || {};
+    const pairedDays = nonNegInt(wObj.paired_days, 0);
+    const minPairedDays = nonNegInt(wObj.min_paired_days, 10) || 10;
+    const rulesMatched = nonNegInt(wObj.rules_matched, 0);
+    const aiMatched = nonNegInt(wObj.ai_matched, 0);
+    const rulesExcess = finiteNum(wObj.rules_excess_pct);
+    const aiExcess = finiteNum(wObj.ai_excess_pct);
+    if (pairedDays <= 0 || rulesMatched <= 0 || aiMatched <= 0 || rulesExcess === null || aiExcess === null) {
+      continue;
+    }
+    const sampleSufficient = asBoolFlag(wObj.sample_sufficient) && pairedDays >= minPairedDays;
+    const pairedDiffPct = Number((aiExcess - rulesExcess).toFixed(2));
+    const reportedDelta = finiteNum(wObj.ai_minus_rules_pct);
+    const diffPct = sampleSufficient
+      ? (reportedDelta !== null ? Number(reportedDelta.toFixed(2)) : pairedDiffPct)
+      : null;
+    zones.push({
+      market: mkt,
+      strategy: strat,
+      rules: {
+        excessPct: Number(rulesExcess.toFixed(2)),
+        evaluated: rulesMatched,
+      },
+      ai: {
+        excessPct: Number(aiExcess.toFixed(2)),
+        evaluated: aiMatched,
+      },
+      pairedDiffPct,
+      diffPct,
+      pairedDays,
+      minPairedDays,
+      sampleSufficient,
+      aiWinDays: nonNegInt(wObj.ai_win_days, 0),
+      aiWinDayRate: finiteNum(wObj.ai_win_day_rate),
+    });
+  }
+  zones.sort(
+    (a, b) =>
+      (b.sampleSufficient ? 1 : 0) - (a.sampleSufficient ? 1 : 0)
+      || b.pairedDiffPct - a.pairedDiffPct
+      || String(a.strategy).localeCompare(String(b.strategy))
+  );
+  return zones;
+}
+
+function buildTrustProofMetrics(summary, patterns) {
+  const s = summary && typeof summary === "object" ? summary : {};
+  const p = patterns && typeof patterns === "object" ? patterns : {};
+  const runCount = nonNegInt(s.run_count, 0);
+  const dayCount = Array.isArray(s.days) ? s.days.length : 0;
+  const integrity = s.integrity && typeof s.integrity === "object" ? s.integrity : {};
+  const manifestPath = safeRelSitePath(integrity.manifest_path);
+  const rawSha = typeof integrity.runs_sha256 === "string" ? integrity.runs_sha256.trim() : "";
+  const shortSha = /^[0-9a-fA-F]{8,}/.test(rawSha) ? rawSha.slice(0, 8).toLowerCase() : "";
+
+  let maxPairedDays = 0;
+  let minPairedDays = 10;
+  let unlockedCount = 0;
+  for (const row of Array.isArray(s.track_comparison) ? s.track_comparison : []) {
+    if (!row || typeof row !== "object") continue;
+    const w5 = (row.windows && row.windows["5"]) || {};
+    const pd = nonNegInt(w5.paired_days, 0);
+    const md = nonNegInt(w5.min_paired_days, 10) || 10;
+    if (pd > maxPairedDays) {
+      maxPairedDays = pd;
+      minPairedDays = md;
+    }
+    if (asBoolFlag(w5.sample_sufficient) && pd >= md) {
+      unlockedCount += 1;
+    }
+  }
+
+  const replayPats = (p.replay && Array.isArray(p.replay.patterns)) ? p.replay.patterns : [];
+  let patternPassed = 0;
+  let patternTotal = 0;
+  for (const item of replayPats) {
+    if (!item || typeof item !== "object") continue;
+    patternTotal += 1;
+    if (item.graduation && asBoolFlag(item.graduation.passed)) {
+      patternPassed += 1;
+    }
+  }
+  return {
+    runCount,
+    dayCount,
+    manifestPath,
+    shortSha,
+    maxPairedDays,
+    minPairedDays,
+    unlockedCount,
+    patternPassed,
+    patternTotal,
+  };
+}
+
+function buildShareBriefData(summary, report, win, lang) {
+  const s = summary && typeof summary === "object" ? summary : {};
+  const rep = report && typeof report === "object" ? report : (s.latest_report && typeof s.latest_report === "object" ? s.latest_report : {});
+  const w = String(win || "5");
+  const curLang = lang || (state && state.lang) || "zh";
+  const reg = rep.market_regime && typeof rep.market_regime === "object" ? rep.market_regime : {};
+  const brief = rep.ai_brief && typeof rep.ai_brief === "object" ? rep.ai_brief : {};
+  const tradeDate = (typeof rep.trade_date === "string" && rep.trade_date.trim())
+    || (Array.isArray(s.days) && s.days[0] && typeof s.days[0].date === "string" ? s.days[0].date : "")
+    || "–";
+  const runCount = nonNegInt(s.run_count, 0);
+  const marketCount = Array.isArray(s.markets) ? s.markets.filter((m) => m && m.id).length : 0;
+
+  const evalRows = [];
+  for (const r of Array.isArray(s.scorecard) ? s.scorecard : []) {
+    if (!r || typeof r !== "object") continue;
+    const wObj = (r.windows && r.windows[w]) || {};
+    const n = nonNegInt(wObj.evaluated, 0);
+    const excess = finiteNum(wObj.average_excess_return_pct);
+    if (n < 5 || excess === null) continue;
+    evalRows.push({
+      market: String(r.market || ""),
+      strategy: String(r.strategy || ""),
+      track: r.track === "ai" ? "ai" : "rules",
+      excessPct: Number(excess.toFixed(2)),
+      returnPct: finiteNum(wObj.average_return_pct),
+      beatRate: finiteNum(wObj.beat_rate),
+      evaluated: n,
+    });
+  }
+  evalRows.sort((a, b) => b.excessPct - a.excessPct);
+  const topRows = evalRows.slice(0, 3);
+  const bottomRow = evalRows.length >= 4 ? evalRows[evalRows.length - 1] : null;
+  const zones = buildAiVsRulesZones(s.scorecard, s.track_comparison, w);
+
+  return {
+    lang: curLang,
+    win: w,
+    tradeDate,
+    runCount,
+    marketCount,
+    regimeStage: typeof reg.regime_stage === "string" ? reg.regime_stage : "",
+    regimeLabel: typeof reg.regime_stage_label === "string" ? reg.regime_stage_label : "",
+    advanceRatioPct: finiteNum(reg.advance_ratio_pct),
+    limitUp: nonNegInt(reg.non_st_limit_up_count, 0),
+    limitDown: nonNegInt(reg.non_st_limit_down_count, 0),
+    sealRatePct: finiteNum(reg.seal_rate_pct),
+    headline: typeof brief.headline === "string" ? brief.headline.trim() : "",
+    topRows,
+    bottomRow,
+    aiZones: zones.slice(0, 4),
+  };
+}
+
+function buildShareMarkdown(brief, lang) {
+  const b = brief && typeof brief === "object" ? brief : buildShareBriefData(null, null, "5", lang);
+  const curLang = lang || b.lang || "zh";
+  const fmtPct = (v) => {
+    const n = finiteNum(v);
+    return n === null ? "–" : `${n > 0 ? "+" : ""}${n.toFixed(2)}%`;
+  };
+  const labelRow = (r) => {
+    const mkt = typeof mname === "function" ? mname(r.market) : r.market;
+    const strat = typeof rawSname === "function" ? rawSname(r.strategy) : r.strategy;
+    const tr = r.track === "ai" ? "AI" : (curLang === "en" ? "Rules" : curLang === "ja" ? "ルール" : "规则");
+    const beat = r.beatRate !== null ? ` · ${Math.round(r.beatRate * 100)}%` : "";
+    return `${mkt} / ${strat} (${tr}): ${fmtPct(r.excessPct)} (n=${r.evaluated}${beat})`;
+  };
+  const lines = [];
+  if (curLang === "en") {
+    lines.push(`**AlphaSift Live Track Record (${b.tradeDate})** · ${b.runCount} audited runs · ${b.marketCount} markets`);
+    if (b.regimeLabel || b.advanceRatioPct !== null) {
+      const regTxt = typeof rname === "function" ? rname(b.regimeStage, b.regimeLabel) : (b.regimeLabel || b.regimeStage || "–");
+      const advTxt = b.advanceRatioPct !== null ? `${b.advanceRatioPct.toFixed(1)}% adv` : "";
+      lines.push(`- CN Regime: **${regTxt}** ${advTxt ? `(${advTxt}, LU/LD ${b.limitUp}/${b.limitDown})` : ""}`.trim());
+    }
+    if (b.topRows.length) {
+      lines.push(`- Top T+${b.win} Excess:`);
+      b.topRows.forEach((r) => lines.push(`  - ${labelRow(r)}`));
+    }
+    if (b.bottomRow) {
+      lines.push(`- Honest Lagging Strategy (T+${b.win}): ${labelRow(b.bottomRow)}`);
+    }
+    lines.push("Live dashboard: https://alphasift.zhulinsen.tech/?lang=en | Repo: https://github.com/ZhuLinsen/alphasift (Apache-2.0, research benchmark only)");
+  } else {
+    lines.push(`**AlphaSift 公开实盘基准（${b.tradeDate}）** · 累计 ${b.runCount} 次跟踪 · ${b.marketCount} 大市场`);
+    if (b.regimeLabel || b.advanceRatioPct !== null) {
+      const regTxt = typeof rname === "function" ? rname(b.regimeStage, b.regimeLabel) : (b.regimeLabel || b.regimeStage || "–");
+      const advTxt = b.advanceRatioPct !== null ? `上涨占比 ${b.advanceRatioPct.toFixed(1)}%，涨跌停 ${b.limitUp}/${b.limitDown}` : "";
+      lines.push(`- A 股盘面：**${regTxt}**${advTxt ? `（${advTxt}）` : ""}`);
+    }
+    if (b.topRows.length) {
+      lines.push(`- T+${b.win} 超额领跑前列：`);
+      b.topRows.forEach((r) => lines.push(`  - ${labelRow(r)}`));
+    }
+    if (b.bottomRow) {
+      lines.push(`- 诚实披露落后项（T+${b.win}）：${labelRow(b.bottomRow)}`);
+    }
+    lines.push("公开看板：https://alphasift.zhulinsen.tech/?lang=zh | 开源仓库：https://github.com/ZhuLinsen/alphasift（Apache-2.0，仅作研究基准，非投资建议）");
+  }
+  return lines.join("\n");
+}
 
 const ICO_SUN = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>';
 const ICO_MOON = '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
@@ -2063,6 +2676,8 @@ function refreshAllViews() {
   renderChart();
   renderLatest();
   if (state.currentDay) renderDay(state.currentDay);
+  syncWatchlistBtn();
+  refreshShareCardIfOpen();
 }
 
 function syncQueryState() {
@@ -2075,6 +2690,11 @@ function syncQueryState() {
       else url.searchParams.delete(k);
     };
     setOrDel("win", state.scoreWin, "5");
+    const pairOpen = $("daily-pair").open;
+    setOrDel("pair", pairOpen ? state.pairKey : "", "");
+    setOrDel("date", pairOpen ? state.pairDate : "", "");
+    setOrDel("cmp", state.compareWin, state.scoreWin);
+    if (!pairOpen && url.hash === "#daily-pair") url.hash = "";
     setOrDel("mkt", state.scoreMarket, "all");
     setOrDel("q", (state.searchQuery || "").trim(), "");
     setOrDel("mode", state.explorerMode, "latest");
@@ -2091,6 +2711,9 @@ function restoreQueryState() {
     if (win === "5" || win === "10" || win === "20") {
       state.scoreWin = win; state.compareWin = win; state.trendWin = win;
     }
+    if (["5", "10", "20"].includes(qs.get("cmp"))) state.compareWin = qs.get("cmp");
+    state.pairKey = qs.get("pair") || "";
+    state.pairDate = state.pairKey ? qs.get("date") || "" : "";
     const mkt = qs.get("mkt");
     if (mkt) state.scoreMarket = mkt;
     const q = qs.get("q");
@@ -2165,7 +2788,7 @@ function segmented(el, key, onChange) {
     if (!w) return;
     state[key] = w;
     sync();
-    if (key === "scoreWin") syncQueryState();
+    if (key === "scoreWin" || key === "compareWin") syncQueryState();
     onChange();
   });
   sync();
@@ -2204,10 +2827,10 @@ function initTrendDensity() {
 }
 
 function fillMarkets(el, key, onChange, withAll = false) {
-  const markets = (state.summary.markets || []).map((m) => m.id);
+  const markets = (state.summary.markets || []).filter((m) => m && m.id).map((m) => String(m.id));
   state[key] = withAll ? "all" : (markets[0] || null);
   el.innerHTML = (withAll ? [`<option value="all">${esc(t("all_markets"))}</option>`] : [])
-    .concat(markets.map((m) => `<option value="${m}">${esc(mname(m))}</option>`))
+    .concat(markets.map((m) => `<option value="${esc(m)}">${esc(mname(m))}</option>`))
     .join("");
   el.addEventListener("change", () => {
     state[key] = el.value;
@@ -2217,25 +2840,27 @@ function fillMarkets(el, key, onChange, withAll = false) {
 }
 
 function renderMarketSelectorsLanguage() {
-  const markets = (state.summary.markets || []).map((m) => m.id);
+  const markets = (state.summary.markets || []).filter((m) => m && m.id).map((m) => String(m.id));
   [["market-trend", false, "trendMarket"], ["market-latest", false, "latestMarket"]].forEach(([id, withAll, key]) => {
     const el = $(id);
     if (!el) return;
     const cur = state[key] || (withAll ? "all" : markets[0]);
     el.innerHTML = (withAll ? [`<option value="all">${esc(t("all_markets"))}</option>`] : [])
-      .concat(markets.map((m) => `<option value="${m}">${esc(mname(m))}</option>`))
+      .concat(markets.map((m) => `<option value="${esc(m)}">${esc(mname(m))}</option>`))
       .join("");
     if (cur) el.value = cur;
   });
   const pills = $("market-score-pills");
   if (pills) {
     const all = [{ id: "all", label: t("all_markets") }].concat(markets.map((m) => ({ id: m, label: mname(m) })));
-    pills.innerHTML = all.map((p) => `<button type="button" class="pill-tab" data-m="${p.id}" aria-pressed="${p.id === state.scoreMarket}">${esc(p.label)}</button>`).join("");
+    if (!all.some((p) => p.id === state.scoreMarket)) state.scoreMarket = "all";
+    pills.innerHTML = all.map((p) => `<button type="button" class="pill-tab" data-m="${esc(p.id)}" aria-pressed="${p.id === state.scoreMarket}">${esc(p.label)}</button>`).join("");
   }
   const daySel = $("day");
-  if (daySel && state.summary.days) {
-    const curDay = state.currentDay || ((state.summary.days[0] || {}).date || "");
-    daySel.innerHTML = (state.summary.days || []).map((d) => `<option value="${d.date}">${esc(t("day_opt", { d: d.date, n: d.runs }))}</option>`).join("");
+  if (daySel && Array.isArray(state.summary.days)) {
+    const validDays = state.summary.days.filter((d) => d && d.date);
+    const curDay = state.currentDay || ((validDays[0] || {}).date || "");
+    daySel.innerHTML = validDays.map((d) => `<option value="${esc(d.date)}">${esc(t("day_opt", { d: d.date, n: nonNegInt(d.runs, 0) }))}</option>`).join("");
     if (curDay) daySel.value = curDay;
   }
 }
@@ -2391,25 +3016,30 @@ function renderReturnDistSvg(dist) {
 
 function renderMetaAndKpis() {
   const s = state.summary;
+  const safeRunCount = nonNegInt(s.run_count, 0);
+  const safeDaysLen = Array.isArray(s.days) ? s.days.length : 0;
   const chips = [
     `${t("meta_updated")} ${localTime(s.generated_at)}`,
-    t("meta_runs_fmt", { n: s.run_count }),
-    t("meta_days_fmt", { n: (s.days || []).length }),
+    t("meta_runs_fmt", { n: safeRunCount }),
+    t("meta_days_fmt", { n: safeDaysLen }),
     t("meta_switch_fmt", { d: s.entry_mode_switch_date || "2026-11-21" }),
   ];
   const html = chips.map((c) => `<span class="chip">${esc(c)}</span>`);
   let totalOk = 0, totalRuns = 0, totalFailures = 0;
   for (const [session, info] of Object.entries(s.sessions || {})) {
-    const failures = info.failures || [];
+    if (!info || typeof info !== "object") continue;
+    const failures = Array.isArray(info.failures) ? info.failures.filter((f) => f && typeof f === "object") : [];
     const bad = failures.length > 0;
-    const skipped = info.skipped || 0;
-    totalOk += nonNegInt(info.ok, 0);
-    totalRuns += nonNegInt(info.total, 0);
+    const skipped = nonNegInt(info.skipped, 0);
+    const okCnt = nonNegInt(info.ok, 0);
+    const totCnt = nonNegInt(info.total, 0);
+    totalOk += okCnt;
+    totalRuns += totCnt;
     totalFailures += failures.length;
-    const title = failures.map((f) => `${f.market} ${f.strategy}: ${f.status} ${f.error || ""}`).join("\n");
-    const statusText = skipped && info.total === 0
+    const title = failures.map((f) => `${f.market || ""} ${f.strategy || ""}: ${f.status || ""} ${f.error || ""}`).join("\n");
+    const statusText = skipped && totCnt === 0
       ? t("meta_skipped_fmt", { n: skipped })
-      : `${info.ok}/${info.total}${skipped ? ` · ${t("meta_skipped_fmt", { n: skipped })}` : ""}`;
+      : `${okCnt}/${totCnt}${skipped ? ` · ${t("meta_skipped_fmt", { n: skipped })}` : ""}`;
     html.push(`<span class="chip${bad ? " bad" : " ok"}" title="${esc(title)}">${esc(sesname(session))} ${esc(statusText)}</span>`);
   }
   $("meta").innerHTML = html.join("");
@@ -2422,7 +3052,7 @@ function renderMetaAndKpis() {
 
   const rep = state.report || s.latest_report || {};
   const patLatest = (state.patterns && state.patterns.latest) || {};
-  const isStale = Boolean(rep.pack_is_stale || patLatest.pack_is_stale);
+  const isStale = asBoolFlag(rep.pack_is_stale) || asBoolFlag(patLatest.pack_is_stale);
   const banner = $("stale-banner");
   if (isStale) {
     const packDate = rep.pack_trade_date || patLatest.pack_trade_date || "–";
@@ -2466,10 +3096,10 @@ function renderMetaAndKpis() {
     const artRep = art.report || {};
     const patDate = (patLatest && patLatest.trade_date) || artPat.trade_date || "";
     const patOk = Boolean(patDate);
-    const patStale = Boolean(patOk && (artPat.pack_is_stale || patLatest.pack_is_stale || (latestCnDate && patDate < latestCnDate)));
+    const patStale = Boolean(patOk && (asBoolFlag(artPat.pack_is_stale) || asBoolFlag(patLatest.pack_is_stale) || (latestCnDate && patDate < latestCnDate)));
     const repDate = (rep && rep.trade_date) || artRep.trade_date || "";
     const repOk = Boolean(state.reportReady || repDate);
-    const repStale = Boolean(repOk && (artRep.pack_is_stale || rep.pack_is_stale || (latestCnDate && repDate && repDate < latestCnDate)));
+    const repStale = Boolean(repOk && (asBoolFlag(artRep.pack_is_stale) || asBoolFlag(rep.pack_is_stale) || (latestCnDate && repDate && repDate < latestCnDate)));
     const patVal = !patOk ? t("hl_pat_pend") : patStale ? t("hl_stale_suffix", { d: patDate }) : t("hl_pat_ok", { d: patDate });
     const repVal = !repOk ? t("hl_rep_pend") : repStale ? t("hl_stale_suffix", { d: repDate }) : t("hl_rep_ok", { d: repDate || "ready" });
     const patTip = patStale
@@ -2479,17 +3109,60 @@ function renderMetaAndKpis() {
       ? (rep.stale_reason || artRep.reason || (latestCnDate && repDate ? `${repDate} < ${latestCnDate}` : "stale"))
       : (artRep.reason || "");
     const items = [
-      { cls: totalFailures ? "pend" : "ok", lbl: t("hl_rules_lbl"), val: t("hl_rules_ok", { d: (s.days || []).length, r: s.run_count }), tip: "" },
+      { cls: totalFailures ? "pend" : "ok", lbl: t("hl_rules_lbl"), val: t("hl_rules_ok", { d: safeDaysLen, r: safeRunCount }), tip: "" },
       { cls: aiCnt > 0 ? "ok" : "pend", lbl: t("hl_ai_lbl"), val: aiCnt > 0 ? t("hl_ai_ok", { n: aiCnt }) : t("hl_ai_pend"), tip: "" },
       { cls: patOk && !patStale ? "ok" : "pend", lbl: t("hl_pat_lbl"), val: patVal, tip: patTip },
       { cls: repOk && !repStale ? "ok" : "pend", lbl: t("hl_rep_lbl"), val: repVal, tip: repTip },
     ];
     hs.innerHTML = items.map((it) => `<span class="health-item" title="${esc(it.tip)}"><span class="health-dot ${it.cls}"></span><strong>${esc(it.lbl)}</strong><span>${esc(it.val)}</span></span>`).join("");
   }
+  const trustBar = $("trust-cta-bar");
+  if (trustBar) {
+    const m = buildTrustProofMetrics(s, state.patterns);
+    const proofPills = [];
+    const shaLabel = m.shortSha
+      ? t("trust_sha_fmt", { n: m.runCount, h: m.shortSha })
+      : t("trust_ledger_fmt", { n: m.runCount });
+    if (m.manifestPath) {
+      proofPills.push(`<a class="proof-pill verified" href="${esc(m.manifestPath)}" target="_blank" rel="noopener">${esc(shaLabel)}</a>`);
+    } else {
+      proofPills.push(`<a class="proof-pill verified" href="https://github.com/ZhuLinsen/alphasift/tree/track-record" target="_blank" rel="noopener">${esc(shaLabel)}</a>`);
+    }
+    if (m.unlockedCount > 0) {
+      proofPills.push(`<a class="proof-pill unlocked" href="#track-comparison-section">${esc(t("trust_paired_done", { u: m.unlockedCount }))}</a>`);
+    } else if (m.maxPairedDays > 0) {
+      proofPills.push(`<a class="proof-pill" href="#track-comparison-section">${esc(t("trust_paired_prog", { p: m.maxPairedDays, m: m.minPairedDays }))}</a>`);
+    }
+    if (m.patternTotal > 0) {
+      proofPills.push(`<a class="proof-pill" href="#walk-forward-wrap" data-open-radar="1">${esc(t("trust_pat_fmt", { p: m.patternPassed, t: m.patternTotal }))}</a>`);
+    }
+    const cliCmd = "pip install alphasift && alphasift ui";
+    trustBar.innerHTML = `
+      <div class="trust-proofs">${proofPills.join("")}</div>
+      <div class="trust-actions">
+        <button type="button" class="cli-copy-btn" id="btn-copy-cli" title="${esc(cliCmd)}">${esc(cliCmd)}</button>
+        <a class="action-btn" href="https://github.com/ZhuLinsen/alphasift/blob/main/docs/deployment.md?utm_source=dashboard_top" target="_blank" rel="noopener">${esc(t("trust_fork_cta"))}</a>
+        <a class="github-btn" href="https://github.com/ZhuLinsen/alphasift?utm_source=dashboard_top" target="_blank" rel="noopener">${esc(t("trust_star_cta"))}</a>
+      </div>`;
+    const copyCliBtn = $("btn-copy-cli");
+    if (copyCliBtn) {
+      copyCliBtn.addEventListener("click", () => {
+        copyPlainText(cliCmd, () => {
+          if (copyCliBtn._copyTimer) clearTimeout(copyCliBtn._copyTimer);
+          copyCliBtn.textContent = t("trust_cli_copied");
+          copyCliBtn._copyTimer = setTimeout(() => { copyCliBtn.textContent = cliCmd; }, 1600);
+        });
+      });
+    }
+    trustBar.querySelectorAll('a[data-open-radar="1"]').forEach((link) => {
+      link.addEventListener("click", () => openRadarAccordionsForHash(link.getAttribute("href")));
+    });
+  }
   const mLink = $("footer-manifest-link");
   if (mLink) {
-    if (s.integrity && s.integrity.manifest_path) {
-      mLink.href = s.integrity.manifest_path;
+    const safeManifest = s.integrity && safeRelSitePath(s.integrity.manifest_path);
+    if (safeManifest) {
+      mLink.href = safeManifest;
       mLink.textContent = `${t("footer_manifest")} (${String(s.integrity.runs_sha256 || "").slice(0, 8)})`;
       mLink.style.display = "";
     } else {
@@ -2501,7 +3174,7 @@ function renderMetaAndKpis() {
     ? `<div class="kpi-cell">
          <div class="kpi-label"><span>${esc(t("kpi1_lbl"))}</span><span class="badge active">${esc(mname(bestT5.market))}</span></div>
          <div class="kpi-val">${pct(bestT5.windows["5"].average_excess_return_pct)}</div>
-         <div class="kpi-foot">${t("kpi1_foot", { strat: sname(bestT5.strategy), beat: rate(bestT5.windows["5"].beat_rate), n: bestT5.windows["5"].evaluated })}</div>
+         <div class="kpi-foot">${t("kpi1_foot", { strat: sname(bestT5.strategy), beat: rate(bestT5.windows["5"].beat_rate), n: nonNegInt(bestT5.windows["5"].evaluated, 0) })}</div>
        </div>`
     : t5Rows.length > 0
       ? `<div class="kpi-cell"><div class="kpi-label"><span>${esc(t("kpi1_lbl"))}</span><span class="badge pending">&lt;${MIN_SAMPLE}</span></div><div class="kpi-val dim">${esc(t("kpi1_low_n_val", { min: MIN_SAMPLE }))}</div><div class="kpi-foot">${esc(t("kpi1_low_n_foot", { max: maxEval, min: MIN_SAMPLE }))}</div></div>`
@@ -2510,7 +3183,7 @@ function renderMetaAndKpis() {
   const kpi2 = `<div class="kpi-cell">
     <div class="kpi-label"><span>${esc(t("kpi2_lbl"))}</span><span class="badge">${esc(t("kpi2_badge", { n: t5Rows.length }))}</span></div>
     <div class="kpi-val">${pct(avgEx)}</div>
-    <div class="kpi-foot">${esc(t("kpi2_foot", { eval: evalTot, runs: s.run_count }))}</div>
+    <div class="kpi-foot">${esc(t("kpi2_foot", { eval: evalTot, runs: safeRunCount }))}</div>
   </div>`;
 
   const reg = patLatest.market_regime || rep.market_regime || ((s.pattern_board || {}).latest || {}).market_regime || null;
@@ -2829,9 +3502,10 @@ function renderCnHero() {
 
 function initScoreMarketPills() {
   const wrap = $("market-score-pills");
-  const markets = state.summary.markets || [];
-  const pills = [{ id: "all", label: t("all_markets") }].concat(markets.map((m) => ({ id: m.id, label: mname(m.id) })));
-  wrap.innerHTML = pills.map((p) => `<button type="button" class="pill-tab" data-m="${p.id}" aria-pressed="${p.id === state.scoreMarket}">${esc(p.label)}</button>`).join("");
+  const markets = (state.summary.markets || []).filter((m) => m && m.id);
+  const pills = [{ id: "all", label: t("all_markets") }].concat(markets.map((m) => ({ id: String(m.id), label: mname(m.id) })));
+  if (!pills.some((p) => p.id === state.scoreMarket)) state.scoreMarket = "all";
+  wrap.innerHTML = pills.map((p) => `<button type="button" class="pill-tab" data-m="${esc(p.id)}" aria-pressed="${p.id === state.scoreMarket}">${esc(p.label)}</button>`).join("");
   wrap.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     const m = btn && btn.dataset && btn.dataset.m;
@@ -2916,11 +3590,225 @@ function renderScorecard() {
   $("scorecard").innerHTML = `${head}<tbody>${body}</tbody>`;
 }
 
+// Day files are ordered by creation time. Match the last run on each side,
+// just as track_comparison does. Keep membership separate from valid outcomes.
+function buildDailyPair(data, row, day, win) {
+  if (!data || data.date !== day || !Array.isArray(data.runs)) return null;
+  const runs = data.runs.filter(r => r && r.date === day && r.market === row.market && r.strategy === row.strategy);
+  const readSide = track => {
+    const run = runs.filter(r => (r.track || "rules") === track).pop();
+    if (!run || !Array.isArray(run.picks)) return null;
+    const picks = new Map();
+    for (const p of run.picks) {
+      if (!p || typeof p.code !== "string" || !p.code.trim()) continue;
+      const ev = (p.evaluation || {})[win] || {};
+      const raw = ev.excess_return_pct;
+      const numeric = typeof raw === "number" || (typeof raw === "string" && raw.trim());
+      const excess = ev.status === "ok" && numeric ? finiteNum(raw) : null;
+      picks.set(p.code, { ...p, excess, status: ev.status });
+    }
+    const valid = [...picks.values()].filter(p => p.excess !== null);
+    const mean = valid.length ? valid.reduce((sum, p) => sum + p.excess, 0) / valid.length : null;
+    return { picks, mean, count: valid.length, notes: run.degradation_notes };
+  };
+  const ai = readSide("ai"), rules = readSide("rules");
+  if (!ai || !rules) return null;
+  const delta = ai.count && rules.count ? ai.mean - rules.mean : null;
+  const groups = { added: [], dropped: [], shared: [] };
+  for (const code of new Set([...ai.picks.keys(), ...rules.picks.keys()])) {
+    const a = ai.picks.get(code), r = rules.picks.get(code);
+    const group = a && r ? "shared" : a ? "added" : "dropped";
+    const contribution = delta === null ? null :
+      (a && a.excess !== null ? a.excess / ai.count : 0) -
+      (r && r.excess !== null ? r.excess / rules.count : 0);
+    groups[group].push({ a, r, contribution });
+  }
+  return { ai, rules, delta, groups };
+}
+
+function dailyPairHtml(pair) {
+  if (!pair) return `<div class="empty">${esc(t("pair_missing"))}</div>`;
+  const pp = v => {
+    if (v === null) return "–";
+    const n = Number(v.toFixed(2));
+    return `<span class="mono ${n > 0 ? "up" : n < 0 ? "down" : ""}">${n > 0 ? "+" : ""}${n.toFixed(2)} ${esc(t("pair_pp"))}</span>`;
+  };
+  const value = p => p.excess !== null ? pct(p.excess) : `<span class="dim">${esc(tStatus(p.status))}</span>`;
+  const sideStat = (key, side) => `<span>${esc(t(key))} ${pct(side.mean)} <span class="dim">(${side.count}/${side.picks.size})</span></span>`;
+  const pickRow = ({a, r}) => {
+    const p = a || r;
+    const values = a && r && (a.excess !== r.excess || a.status !== r.status)
+      ? `${esc(t("ai_zone_rules_lbl"))} ${value(r)} · AI ${value(a)}` : value(p);
+    const reason = a && typeof a.ranking_reason === "string" ? a.ranking_reason.trim() : "";
+    return `<div class="pair-pick">
+      <div class="pane-head"><span><strong>${esc(p.name)}</strong> <span class="mono dim">${esc(p.code)}</span></span><span>${values}</span></div>
+      ${a ? `<div class="dim">${reason ? `${esc(t("pair_reason"))} · ${esc(reason)}` : esc(t("pair_no_reason"))}</div>` : ""}
+    </div>`;
+  };
+  const groups = Object.entries(pair.groups).map(([key, picks]) => {
+    const scored = picks.some(({ a, r }) => (a && a.excess !== null) || (r && r.excess !== null));
+    const total = pair.delta !== null && scored ? picks.reduce((sum, p) => sum + p.contribution, 0) : null;
+    return `<div class="pair-group">
+      <div class="pane-head"><strong>${esc(t("pair_" + key))} · ${picks.length}</strong><span>Δ ${pp(total)}</span></div>
+      ${picks.map(pickRow).join("")}
+    </div>`;
+  }).join("");
+  const notes = Array.isArray(pair.ai.notes) ? pair.ai.notes.filter(n => typeof n === "string") : [];
+  const warnings = [];
+  if (notes.some(n => /^LLM (context|ranking prompt) truncated/.test(n))) warnings.push("pair_trimmed");
+  if (notes.some(n => n.startsWith("Candidate context row errors"))) {
+    warnings.push(notes.some(n => n.includes("fund_flow")) ? "pair_flow" : "pair_error");
+  }
+  return `<div class="baseline-strip">
+    ${sideStat("ai_zone_rules_lbl", pair.rules)} ${sideStat("ai_zone_ai_lbl", pair.ai)}
+    <strong>${esc(t("pair_delta"))} ${pp(pair.delta)}</strong>
+    ${warnings.map(k => `<span class="badge warn">${esc(t(k))}</span>`).join("")}
+  </div><div class="pair-grid">${groups}</div><p class="sec-hint">${esc(t("pair_method"))}</p>`;
+}
+
+function dailyPairUrl(href, key, day, win, lang) {
+  const url = new URL(href);
+  url.search = new URLSearchParams({ pair: key, date: day, win, lang });
+  url.hash = "daily-pair";
+  return url.href;
+}
+
+async function renderDailyPair() {
+  const panel = $("daily-pair"), result = $("pair-result");
+  const req = ++state.pairReqId;
+  $("pair-share").disabled = true;
+  const rows = state.summary.track_comparison || [];
+  const dates = (state.summary.days || []).map(d => d && d.date).filter(d => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d));
+  panel.hidden = !rows.length || !dates.length;
+  const win = state.compareWin;
+  $("pair-window").textContent = "T+" + win;
+  if (!panel.open || panel.hidden) return;
+
+  const key = r => r.market + "." + r.strategy;
+  const strategySel = $("pair-strategy"), dateSel = $("pair-date");
+  strategySel.innerHTML = rows.map(r => `<option value="${esc(key(r))}">${esc(mname(r.market))} · ${sname(r.strategy)}</option>`).join("");
+  const row = state.pairKey ? rows.find(r => key(r) === state.pairKey) : rows[0];
+  const latest = row && row.windows?.[win]?.latest_paired_date;
+  const day = state.pairDate || (dates.includes(latest) ? latest : dates[0]);
+  dateSel.innerHTML = dates.map(d => `<option>${d}</option>`).join("");
+  strategySel.value = row ? key(row) : "";
+  dateSel.value = day;
+  const valid = row && dates.includes(day);
+  $("pair-source").hidden = !valid;
+  if (!valid) {
+    result.innerHTML = dailyPairHtml(null);
+    return;
+  }
+  state.pairKey = key(row);
+  state.pairDate = day;
+  syncQueryState();
+  $("pair-source").href = `site/days/${day}.json`;
+  result.textContent = t("loading_day");
+  try {
+    const data = await loadDay(day);
+    if (req !== state.pairReqId) return;
+    const pair = buildDailyPair(data, row, day, win);
+    result.innerHTML = dailyPairHtml(pair);
+    $("pair-share").disabled = !pair;
+  } catch (err) {
+    if (req === state.pairReqId) result.textContent = t("load_fail", { msg: err.message });
+  }
+}
+
+function initDailyPair() {
+  const panel = $("daily-pair");
+  panel.addEventListener("toggle", () => {
+    if (panel.open) renderDailyPair();
+    else syncQueryState();
+  });
+  $("pair-strategy").addEventListener("change", e => {
+    state.pairKey = e.target.value;
+    renderDailyPair();
+  });
+  $("pair-date").addEventListener("change", e => {
+    state.pairDate = e.target.value;
+    renderDailyPair();
+  });
+  $("track-compare").addEventListener("click", e => {
+    const btn = e.target.closest("button[data-pair]");
+    if (!btn) return;
+    state.pairKey = btn.dataset.pair;
+    state.pairDate = "";
+    if (panel.open) renderDailyPair();
+    else panel.open = true;
+    panel.querySelector("summary").focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start", behavior: "instant" });
+  });
+  $("pair-share").addEventListener("click", e => {
+    const btn = e.currentTarget;
+    const href = dailyPairUrl(window.location.href, state.pairKey, state.pairDate, state.compareWin, state.lang);
+    copyPlainText(href, () => {
+      btn.textContent = t("btn_copied");
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => { btn.textContent = t("pair_share"); }, 1600);
+    });
+  });
+  if (state.pairKey || window.location.hash === "#daily-pair") {
+    panel.open = true;
+    requestAnimationFrame(() => panel.scrollIntoView({ block: "start", behavior: "instant" }));
+  }
+}
+
 function renderTrackComparison() {
+  renderDailyPair();
   const rows = state.summary.track_comparison || [];
   const rep = state.report || (state.summary && state.summary.latest_report) || {};
   const hl = rep.ai_highlights || [];
   const w = state.compareWin;
+
+  const zoneStrip = $("ai-zone-strip");
+  if (zoneStrip) {
+    const zones = buildAiVsRulesZones(state.summary.scorecard, rows, w);
+    if (!zones.length) {
+      zoneStrip.innerHTML = "";
+    } else {
+      const maxAbs = Math.max(2, ...zones.flatMap((z) => [Math.abs(z.ai.excessPct), Math.abs(z.rules.excessPct)]));
+      const barRow = (lbl, val, n) => {
+        const widthPct = Math.min(100, Math.max(4, Math.round((Math.abs(val) / maxAbs) * 100)));
+        const cls = val >= 0 ? "pos" : "neg";
+        return `<div class="ai-zone-bar-row">
+          <span class="dim">${esc(lbl)}</span>
+          <div class="ai-zone-track"><div class="ai-zone-fill ${cls}" style="width:${widthPct}%"></div></div>
+          <span class="mono" style="text-align:right;">${pct(val, 2)} <span class="dim small">(${n})</span></span>
+        </div>`;
+      };
+      const cardsHtml = zones.map((z) => {
+        const hasVerdict = z.sampleSufficient && z.diffPct !== null;
+        const badgeCls = !hasVerdict ? "exp" : (z.diffPct > 0.2 ? "active" : z.diffPct < -0.2 ? "bad" : "exp");
+        const badgeTxt = !hasVerdict
+          ? t("ai_zone_pending", { p: z.pairedDays, m: z.minPairedDays })
+          : `${z.diffPct > 0.2 ? t("ai_zone_lead") : z.diffPct < -0.2 ? t("ai_zone_lag") : t("ai_zone_tie")} ${z.diffPct > 0 ? "+" : ""}${z.diffPct.toFixed(2)}%`;
+        const caveat = z.sampleSufficient
+          ? t("ai_zone_paired_ok", { p: z.pairedDays })
+          : t("ai_zone_caveat", { p: z.pairedDays, m: z.minPairedDays });
+        return `<button type="button" class="ai-zone-card" data-zone-mkt="${esc(z.market)}" data-zone-strat="${esc(z.strategy)}">
+          <div class="ai-zone-top">
+            <span><strong>${sname(z.strategy)}</strong> <span class="dim small">${esc(mname(z.market))}</span></span>
+            <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
+          </div>
+          ${barRow(t("ai_zone_ai_lbl"), z.ai.excessPct, z.ai.evaluated)}
+          ${barRow(t("ai_zone_rules_lbl"), z.rules.excessPct, z.rules.evaluated)}
+          ${caveat ? `<div class="small dim">${esc(caveat)}</div>` : ""}
+        </button>`;
+      }).join("");
+      zoneStrip.innerHTML = `<div class="ai-zone-wrap">
+        <div class="ai-zone-head">
+          <span class="ai-zone-title">${esc(t("ai_zone_title", { w }))}</span>
+        </div>
+        <div class="ai-zone-grid">${cardsHtml}</div>
+      </div>`;
+      zoneStrip.querySelectorAll(".ai-zone-card").forEach((cardBtn) => {
+        cardBtn.addEventListener("click", () => {
+          drillDownStrategy(cardBtn.dataset.zoneMkt, cardBtn.dataset.zoneStrat, "ai");
+        });
+      });
+    }
+  }
 
   if (!rows.length && !hl.length) {
     $("track-compare").innerHTML = `<div class="empty" style="padding:14px 16px;">${t("tc_empty_all")}</div>`;
@@ -2935,9 +3823,9 @@ function renderTrackComparison() {
     const head = `<thead><tr><th>${esc(tc[0])}</th><th class="l">${esc(tc[1])}</th><th>${esc(tc[2])}</th><th>${esc(tc[3])}</th><th>${esc(tc[4])}</th><th>${esc(tc[5])}</th><th>${esc(tc[6])}</th><th>${esc(tc[7].replace("{w}", w))}</th><th>${esc(tc[8])}</th><th>${esc(tc[9])}</th></tr></thead>`;
     const body = rows.map((r) => {
       const x = (r.windows || {})[w] || {};
-      const paired = x.paired_days ?? 0;
-      const minPaired = x.min_paired_days ?? 10;
-      const sufficient = Boolean(x.sample_sufficient) && x.ai_minus_rules_pct !== null && x.ai_minus_rules_pct !== undefined;
+      const paired = nonNegInt(x.paired_days);
+      const minPaired = nonNegInt(x.min_paired_days) || 10;
+      const sufficient = asBoolFlag(x.sample_sufficient) && paired >= minPaired && finiteNum(x.ai_minus_rules_pct) !== null;
       const deltaCell = sufficient
         ? `<b>${pct(x.ai_minus_rules_pct)}</b><div class="small dim">${esc(t("tc_win_days", { w: x.ai_win_days ?? 0, n: paired }))}</div>`
         : `<span class="badge exp" title="${esc(tHiddenReason(x.delta_hidden_reason, paired, minPaired))}">${esc(t("tc_insuff", { p: paired, m: minPaired }))}</span>`;
@@ -2949,8 +3837,8 @@ function renderTrackComparison() {
       const dropTxt = x.rules_dropped_count ? `${pct(x.rules_dropped_excess_pct)} <span class="dim small">(${x.rules_dropped_count})</span>` : '<span class="dim">–</span>';
       return `<tr class="${sufficient ? "" : "low-sample"}">
         <td>${esc(mname(r.market))}</td>
-        <td class="l"><strong>${sname(r.strategy)}</strong></td>
-        <td class="mono">${paired} / ${r.common_days ?? paired}</td>
+        <td class="l"><button type="button" class="strat-drill-btn" data-pair="${esc(r.market)}.${esc(r.strategy)}" title="${esc(t("pair_title"))}" aria-controls="daily-pair"><strong>${sname(r.strategy)}</strong><span class="drill-arrow">↗</span></button></td>
+        <td class="mono">${esc(paired)} / ${esc(r.common_days ?? paired)}</td>
         <td class="mono">${missRate}</td>
         <td class="mono">${overlap}</td>
         <td class="mono">${pct(x.rules_excess_pct)} <span class="dim small">(${esc(t("n_picks_sm", { n: x.rules_matched ?? 0 }))})</span></td>
@@ -3609,13 +4497,20 @@ function renderChart() {
 
 function picksTable(picks, withEval) {
   const wins = state.summary.windows;
+  const watchSet = new Set(state.watchlist || []);
   const head = withEval
     ? `<thead><tr><th>#</th><th class="l">${esc(t("tbl_stock"))}</th>${wins.map((w) => `<th>T+${w}</th>`).join("")}</tr></thead>`
     : `<thead><tr><th>#</th><th class="l">${esc(t("tbl_stock"))}</th><th class="l">${esc(t("tbl_industry"))}</th><th>${esc(t("tbl_price"))}</th><th>PE</th><th>PB</th></tr></thead>`;
   const body = picks.map((p) => {
-    const name = `<strong>${esc(p.name)}</strong> <span class="mono dim small">${esc(p.code)}</span>`;
+    const normCode = normalizeWatchCode(String(p.code || ""));
+    const watched = Boolean(normCode && watchSet.has(normCode));
+    const starBtn = normCode
+      ? `<button type="button" class="watch-btn${watched ? " watched" : ""}" data-watch-code="${esc(normCode)}" aria-pressed="${watched}" aria-label="${esc(t(watched ? "watch_rem_aria" : "watch_add_aria"))}" title="${esc(t(watched ? "watch_rem_aria" : "watch_add_aria"))}">${watched ? "★" : "☆"}</button>`
+      : "";
+    const rowCls = watched ? ' class="watch-hit"' : "";
+    const name = `${starBtn}<strong>${esc(p.name)}</strong> <span class="mono dim small">${esc(p.code)}</span>`;
     if (!withEval)
-      return `<tr><td><span class="rank-num ${p.rank <= 3 ? "top" : ""}">${p.rank}</span></td><td class="l">${name}</td><td class="l dim">${esc(indname(p.industry))}</td><td class="mono">${num(p.price)}</td><td class="mono">${num(p.pe_ratio, 1)}</td><td class="mono">${num(p.pb_ratio, 2)}</td></tr>`;
+      return `<tr${rowCls}><td><span class="rank-num ${p.rank <= 3 ? "top" : ""}">${p.rank}</span></td><td class="l">${name}</td><td class="l dim">${esc(indname(p.industry))}</td><td class="mono">${num(p.price)}</td><td class="mono">${num(p.pe_ratio, 1)}</td><td class="mono">${num(p.pb_ratio, 2)}</td></tr>`;
     const cells = wins.map((w) => {
       const e = (p.evaluation || {})[w];
       if (!e) return '<td class="dim mono">–</td>';
@@ -3625,7 +4520,7 @@ function picksTable(picks, withEval) {
       const exTip = finiteNum(e.excess_return_pct);
       return `<td class="mono" title="${esc(t("chart_tip_excess"))} ${exTip !== null ? exTip.toFixed(1) : "–"}%">${pct(e.return_pct, 1)}<br><span class="small">${exTip === null ? "" : esc(t("st_excess_lbl")) + pct(exTip, 1)}</span></td>`;
     }).join("");
-    return `<tr><td><span class="rank-num ${p.rank <= 3 ? "top" : ""}">${p.rank}</span></td><td class="l">${name}</td>${cells}</tr>`;
+    return `<tr${rowCls}><td><span class="rank-num ${p.rank <= 3 ? "top" : ""}">${p.rank}</span></td><td class="l">${name}</td>${cells}</tr>`;
   }).join("");
   return `<div class="scroll"><table>${head}<tbody>${body}</tbody></table></div>`;
 }
@@ -3645,7 +4540,18 @@ function matchesSearch(run, q) {
 
 function renderLatest() {
   const q = (state.searchQuery || "").trim().toLowerCase();
-  const runs = ((state.summary.latest || {})[state.latestMarket] || []).filter((r) => matchesSearch(r, q));
+  let runs = ((state.summary.latest || {})[state.latestMarket] || []).filter((r) => matchesSearch(r, q));
+  let emptyMsg = t("no_match_latest");
+  if (state.watchlistOnly) {
+    if (!state.watchlist.length) {
+      runs = [];
+      emptyMsg = t("watch_empty_tip");
+    } else {
+      runs = filterRunsByWatchlist(runs, state.watchlist);
+      emptyMsg = t("watch_no_hit");
+    }
+  }
+  syncWatchlistBtn();
   $("latest").innerHTML = runs.length ? runs.map((r) => {
     const badge = r.track === "ai" ? '<span class="badge ai">AI</span>' : "";
     const degNotes = Array.isArray(r.degradation_notes) ? r.degradation_notes.join(" · ") : "";
@@ -3659,34 +4565,50 @@ function renderLatest() {
       </div>
       ${r.picks.length ? picksTable(r.picks, false) : `<div class="empty">${esc(t("no_picks_day"))}</div>`}
     </div>`;
-  }).join("") : `<div class="empty">${esc(t("no_match_latest"))}</div>`;
+  }).join("") : `<div class="empty">${esc(emptyMsg)}</div>`;
+}
+
+// The explorer and the pair panel can request the same day concurrently.
+function loadDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("invalid date");
+  if (!state.dayCache[day]) {
+    state.dayCache[day] = fetch(`site/days/${day}.json`, { cache: "no-cache" }).then(res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }).catch(err => {
+      delete state.dayCache[day];
+      throw err;
+    });
+  }
+  return state.dayCache[day];
 }
 
 async function renderDay(day) {
   state.currentDay = day;
   const reqId = ++state.dayReqId;
   if (!day) { $("history").innerHTML = `<div class="empty">${esc(t("no_days"))}</div>`; return; }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day))) {
-    $("history").innerHTML = `<div class="empty">${esc(t("load_fail", { msg: "invalid date" }))}</div>`;
+  let data;
+  if (!state.dayCache[day]) $("history").innerHTML = `<div class="empty">${esc(t("loading_day"))}</div>`;
+  try {
+    data = await loadDay(day);
+  } catch (err) {
+    if (reqId !== state.dayReqId) return;
+    $("history").innerHTML = `<div class="empty">${esc(t("load_fail", { msg: err.message }))}</div>`;
     return;
-  }
-  let data = state.dayCache[day];
-  if (!data) {
-    $("history").innerHTML = `<div class="empty">${esc(t("loading_day"))}</div>`;
-    try {
-      const res = await fetch(`site/days/${day}.json`, { cache: "no-cache" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      data = await res.json();
-      state.dayCache[day] = data;
-    } catch (err) {
-      if (reqId !== state.dayReqId) return;
-      $("history").innerHTML = `<div class="empty">${esc(t("load_fail", { msg: err.message }))}</div>`;
-      return;
-    }
   }
   if (reqId !== state.dayReqId) return;
   const q = (state.searchQuery || "").trim().toLowerCase();
-  const runs = (data.runs || []).filter((r) => matchesSearch(r, q));
+  let runs = (data.runs || []).filter((r) => matchesSearch(r, q));
+  let emptyMsg = t("no_match_day");
+  if (state.watchlistOnly) {
+    if (!state.watchlist.length) {
+      runs = [];
+      emptyMsg = t("watch_empty_tip");
+    } else {
+      runs = filterRunsByWatchlist(runs, state.watchlist);
+      emptyMsg = t("watch_no_hit");
+    }
+  }
   $("history").innerHTML = runs.length ? runs.map((r) => {
     const ev = state.summary.windows.map((w) => {
       const s = (r.evaluation || {})[w];
@@ -3701,7 +4623,7 @@ async function renderDay(day) {
       </div>
       ${picks.length ? picksTable(picks, true) : `<div class="empty">${esc(t("no_picks_day"))}</div>`}
     </div>`;
-  }).join("") : `<div class="empty">${esc(t("no_match_day"))}</div>`;
+  }).join("") : `<div class="empty">${esc(emptyMsg)}</div>`;
 }
 
 function setExplorerMode(mode) {
@@ -3845,11 +4767,280 @@ function copyPlainText(text, onDone) {
   }
 }
 
+function countWatchHitsInLatest() {
+  if (!state.summary || !state.watchlist.length) return 0;
+  const watchSet = new Set(state.watchlist);
+  const hitCodes = new Set();
+  const latestMap = state.summary.latest || {};
+  for (const mkt of Object.keys(latestMap)) {
+    for (const run of Array.isArray(latestMap[mkt]) ? latestMap[mkt] : []) {
+      for (const p of Array.isArray(run && run.picks) ? run.picks : []) {
+        const c = normalizeWatchCode(String(p && p.code || ""));
+        if (c && watchSet.has(c)) hitCodes.add(c);
+      }
+    }
+  }
+  return hitCodes.size;
+}
+
+function syncWatchlistBtn() {
+  const btn = $("watchlist-only-btn");
+  if (!btn) return;
+  const n = state.watchlist.length;
+  const hits = countWatchHitsInLatest();
+  btn.textContent = hits > 0 ? t("watch_btn_hit", { n, h: hits }) : t("watch_btn_lbl", { n });
+  btn.setAttribute("aria-pressed", String(Boolean(state.watchlistOnly)));
+}
+
+function initWatchlist() {
+  try {
+    state.watchlist = parseWatchlistStorage(localStorage.getItem("alphasift.watchlist.v1"));
+  } catch (_) {
+    state.watchlist = [];
+  }
+  const btn = $("watchlist-only-btn");
+  if (btn) {
+    btn.addEventListener("click", () => {
+      state.watchlistOnly = !state.watchlistOnly;
+      syncWatchlistBtn();
+      if (state.summary) {
+        renderLatest();
+        if (state.currentDay) renderDay(state.currentDay);
+      }
+    });
+  }
+  const onPickClick = (e) => {
+    const star = e.target.closest(".watch-btn[data-watch-code]");
+    if (!star) return;
+    e.stopPropagation();
+    const code = star.dataset.watchCode;
+    state.watchlist = toggleWatchlistCode(state.watchlist, code);
+    try { localStorage.setItem("alphasift.watchlist.v1", JSON.stringify(state.watchlist)); } catch (_) {}
+    syncWatchlistBtn();
+    if (state.summary) {
+      renderLatest();
+      if (state.currentDay) renderDay(state.currentDay);
+    }
+  };
+  if ($("latest")) $("latest").addEventListener("click", onPickClick);
+  if ($("history")) $("history").addEventListener("click", onPickClick);
+  syncWatchlistBtn();
+}
+
+function drawShareCardCanvas(canvas, brief, lang) {
+  if (!canvas || typeof canvas.getContext !== "function") return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const W = 1200;
+  const H = 675;
+  canvas.width = W;
+  canvas.height = H;
+  const curLang = lang || brief.lang || "zh";
+
+  const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+  bgGrad.addColorStop(0, "#090e1a");
+  bgGrad.addColorStop(0.55, "#0f172a");
+  bgGrad.addColorStop(1, "#111b2e");
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(24, 24, W - 48, H - 48);
+
+  const sans = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+  const mono = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+
+  // Header
+  ctx.fillStyle = "#60a5fa";
+  ctx.font = `700 16px ${mono}`;
+  ctx.fillText("ALPHASIFT · OPEN-SOURCE QUANT TRACK RECORD", 56, 74);
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = `700 34px ${sans}`;
+  const mainTitle = curLang === "en"
+    ? `Live T+${brief.win} Audited Benchmark · ${brief.tradeDate}`
+    : curLang === "ja"
+      ? `公開 T+${brief.win} 実測ベンチマーク · ${brief.tradeDate}`
+      : `全市场 T+${brief.win} 公开实盘基准 · ${brief.tradeDate}`;
+  ctx.fillText(mainTitle, 56, 120);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = `500 18px ${sans}`;
+  const subMeta = curLang === "en"
+    ? `${brief.runCount} audited runs · ${brief.marketCount} markets · next_open fills (limit-up excluded)`
+    : curLang === "ja"
+      ? `累計 ${brief.runCount} 回記録 · ${brief.marketCount} 市場 · 寄付約定（ストップ高除外）`
+      : `累计 ${brief.runCount} 次公开记录 · 覆盖 ${brief.marketCount} 大市场 · next_open 口径（扣除一字涨停）`;
+  ctx.fillText(subMeta, 56, 154);
+
+  // Left card: CN Regime & Pulse
+  const cardY = 186;
+  const cardH = 382;
+  ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+  ctx.fillRect(56, cardY, 470, cardH);
+  ctx.strokeRect(56, cardY, 470, cardH);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = `600 15px ${mono}`;
+  ctx.fillText(curLang === "en" ? "CN MARKET REGIME" : curLang === "ja" ? "中国A株 市場地合い" : "A 股盘面情绪与宽度", 82, cardY + 38);
+
+  const regTxt = rname(brief.regimeStage, brief.regimeLabel) || "–";
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = `700 40px ${sans}`;
+  ctx.fillText(regTxt, 82, cardY + 94);
+
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = `600 20px ${mono}`;
+  const advStr = brief.advanceRatioPct !== null ? `${brief.advanceRatioPct.toFixed(1)}%` : "–";
+  const sealStr = brief.sealRatePct !== null ? `${brief.sealRatePct.toFixed(1)}%` : "–";
+  const lineA = curLang === "en" ? `Advancing: ${advStr}` : `上涨占比: ${advStr}`;
+  const lineB = curLang === "en" ? `Limit-Up / Down: ${brief.limitUp} / ${brief.limitDown}` : `非ST涨跌停: ${brief.limitUp} / ${brief.limitDown}`;
+  const lineC = curLang === "en" ? `Seal Rate: ${sealStr}` : `首板封板率: ${sealStr}`;
+  ctx.fillText(lineA, 82, cardY + 148);
+  ctx.fillText(lineB, 82, cardY + 186);
+  ctx.fillText(lineC, 82, cardY + 224);
+
+  if (brief.headline) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = `500 16px ${sans}`;
+    const cleanHl = brief.headline.slice(0, 72);
+    const wrapAt = curLang === "en" ? 44 : 24;
+    ctx.fillText(cleanHl.slice(0, wrapAt), 82, cardY + 286);
+    if (cleanHl.length > wrapAt) ctx.fillText(cleanHl.slice(wrapAt, wrapAt * 2), 82, cardY + 314);
+    if (cleanHl.length > wrapAt * 2) ctx.fillText(cleanHl.slice(wrapAt * 2, wrapAt * 3) + "…", 82, cardY + 342);
+  }
+
+  // Right card: Live T+N Top & Honest Bottom
+  ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+  ctx.fillRect(552, cardY, 592, cardH);
+  ctx.strokeRect(552, cardY, 592, cardH);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = `600 15px ${mono}`;
+  ctx.fillText(
+    curLang === "en" ? `T+${brief.win} LIVE EXCESS LEADERS & HONEST LAGGARD` : curLang === "ja" ? `T+${brief.win} 超過リターン上位・下位（無選別公開）` : `T+${brief.win} 实盘超额领跑 vs 诚实落后披露`,
+    578,
+    cardY + 38
+  );
+
+  const drawRow = (r, y, isLaggard) => {
+    const mkt = mname(r.market);
+    const strat = rawSname(r.strategy);
+    const trTag = r.track === "ai" ? "AI" : (curLang === "en" ? "Rules" : "规则");
+    ctx.fillStyle = isLaggard ? "rgba(244, 63, 94, 0.10)" : "rgba(59, 130, 246, 0.10)";
+    ctx.fillRect(576, y - 26, 544, 58);
+    ctx.fillStyle = "#f1f5f9";
+    ctx.font = `600 19px ${sans}`;
+    ctx.fillText(`${mkt} · ${strat}`.slice(0, 24), 592, y + 2);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = `500 14px ${mono}`;
+    const beatTxt = r.beatRate !== null ? ` · ${Math.round(r.beatRate * 100)}% beat` : "";
+    ctx.fillText(`${trTag} · n=${r.evaluated}${beatTxt}`, 592, y + 23);
+
+    const ex = r.excessPct;
+    const posCol = curLang === "en" ? "#34d399" : "#fb7185";
+    const negCol = curLang === "en" ? "#fb7185" : "#34d399";
+    ctx.fillStyle = ex >= 0 ? posCol : negCol;
+    ctx.font = `700 24px ${mono}`;
+    const valTxt = `${ex > 0 ? "+" : ""}${ex.toFixed(2)}%`;
+    const m = ctx.measureText(valTxt);
+    ctx.fillText(valTxt, 1104 - m.width, y + 10);
+  };
+
+  let rowY = cardY + 86;
+  for (const r of brief.topRows) {
+    drawRow(r, rowY, false);
+    rowY += 72;
+  }
+  if (brief.bottomRow) {
+    drawRow(brief.bottomRow, Math.max(rowY + 8, cardY + 314), true);
+  }
+
+  // Footer
+  ctx.fillStyle = "#60a5fa";
+  ctx.font = `600 17px ${mono}`;
+  ctx.fillText("https://alphasift.zhulinsen.tech", 56, H - 48);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = `500 15px ${mono}`;
+  const footRight = "github.com/ZhuLinsen/alphasift · Apache-2.0 · Research Benchmark Only";
+  const fm = ctx.measureText(footRight);
+  ctx.fillText(footRight, W - 56 - fm.width, H - 48);
+}
+
+function refreshShareCardIfOpen() {
+  const modal = $("share-modal");
+  if (!modal || modal.hidden || !state.summary) return;
+  const brief = buildShareBriefData(state.summary, state.report, state.scoreWin, state.lang);
+  drawShareCardCanvas($("share-card-canvas"), brief, state.lang);
+}
+
+function openShareCardModal() {
+  const modal = $("share-modal");
+  if (!modal || !state.summary) return;
+  modal.hidden = false;
+  refreshShareCardIfOpen();
+}
+
+function closeShareCardModal() {
+  const modal = $("share-modal");
+  if (modal) modal.hidden = true;
+}
+
+function initShareCardModal() {
+  const openBtn = $("btn-export-card");
+  const closeBtn = $("btn-close-share-modal");
+  const dlBtn = $("btn-download-png");
+  const mdBtn = $("btn-copy-md");
+  const modal = $("share-modal");
+  if (openBtn) openBtn.addEventListener("click", openShareCardModal);
+  if (closeBtn) closeBtn.addEventListener("click", closeShareCardModal);
+  if (modal) {
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeShareCardModal();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal && !modal.hidden) closeShareCardModal();
+  });
+  if (dlBtn) {
+    dlBtn.addEventListener("click", () => {
+      const canvas = $("share-card-canvas");
+      if (!canvas) return;
+      const brief = buildShareBriefData(state.summary, state.report, state.scoreWin, state.lang);
+      drawShareCardCanvas(canvas, brief, state.lang);
+      try {
+        const a = document.createElement("a");
+        a.href = canvas.toDataURL("image/png");
+        a.download = `alphasift-brief-${String(brief.tradeDate || "latest").replace(/[^0-9-]/g, "") || "latest"}.png`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch (_) {}
+    });
+  }
+  if (mdBtn) {
+    mdBtn.addEventListener("click", () => {
+      const brief = buildShareBriefData(state.summary, state.report, state.scoreWin, state.lang);
+      const md = buildShareMarkdown(brief, state.lang);
+      copyPlainText(md, () => {
+        if (mdBtn._copyTimer) clearTimeout(mdBtn._copyTimer);
+        mdBtn.textContent = t("share_md_copied");
+        mdBtn._copyTimer = setTimeout(() => { mdBtn.textContent = t("share_copy_md"); }, 1600);
+      });
+    });
+  }
+}
+
 async function init() {
   initTheme();
   restoreQueryState();
   initLang();
   initExplorerControls();
+  initWatchlist();
+  initShareCardModal();
   const shareBtn = $("btn-share");
   if (shareBtn) {
     shareBtn.addEventListener("click", () => {
@@ -3874,9 +5065,9 @@ async function init() {
     return;
   }
   const art = (state.summary && state.summary.artifacts) || null;
-  const needPat = !art || !art.patterns || art.patterns.exists;
-  const needRep = !art || !art.report || art.report.exists;
-  const needRepHtml = !art || !art.daily_report_html || art.daily_report_html.exists;
+  const needPat = !art || !art.patterns || (art.patterns.exists !== undefined ? asBoolFlag(art.patterns.exists) : true);
+  const needRep = !art || !art.report || (art.report.exists !== undefined ? asBoolFlag(art.report.exists) : true);
+  const needRepHtml = !art || !art.daily_report_html || (art.daily_report_html.exists !== undefined ? asBoolFlag(art.daily_report_html.exists) : true);
   const [patOutcome, repOutcome, repHtmlOutcome] = await Promise.allSettled([
     needPat ? fetch("site/patterns.json", { cache: "no-cache" }) : Promise.resolve(null),
     needRep ? fetch("site/report.json", { cache: "no-cache" }) : Promise.resolve(null),
@@ -3907,6 +5098,7 @@ async function init() {
   fillMarkets($("market-trend"), "trendMarket", renderChart);
   fillMarkets($("market-latest"), "latestMarket", renderLatest);
   renderScorecard();
+  initDailyPair();
   renderTrackComparison();
   renderPatternRadar();
   renderChart();
@@ -3916,8 +5108,9 @@ async function init() {
   document.querySelectorAll('.nav-center a[href^="#"], .mobile-nav a[href^="#"]').forEach((a) => {
     a.addEventListener("click", () => openRadarAccordionsForHash(a.getAttribute("href")));
   });
-  const days = (state.summary.days || []).map((d) => d.date);
-  $("day").innerHTML = days.map((d) => `<option value="${d}">${esc(t("day_opt", { d, n: state.summary.days.find((x) => x.date === d).runs }))}</option>`).join("");
+  const validDays = (state.summary.days || []).filter((d) => d && typeof d.date === "string" && d.date);
+  const days = validDays.map((d) => d.date);
+  $("day").innerHTML = validDays.map((d) => `<option value="${esc(d.date)}">${esc(t("day_opt", { d: d.date, n: nonNegInt(d.runs, 0) }))}</option>`).join("");
   $("day").addEventListener("change", (e) => renderDay(e.target.value));
   renderDay(days[0] || "");
 }

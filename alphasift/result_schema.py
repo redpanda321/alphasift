@@ -23,6 +23,7 @@ SCREEN_RESULT_SCHEMA: dict[str, object] = {
         "run_id",
         "llm_ranked",
         "llm_coverage",
+        "risk_control",
         "llm_parse_errors",
         "degradation",
         "snapshot_source",
@@ -173,7 +174,4 @@ DAILY_REPORT_SCHEMA: dict[str, object] = {
 
 def daily_report_schema() -> dict[str, object]:
     """Return a copy of the stable DailyReport schema metadata."""
-    return {
-        key: list(value) if isinstance(value, list) else value
-        for key, value in DAILY_REPORT_SCHEMA.items()
-    }
+    return copy.deepcopy(DAILY_REPORT_SCHEMA)

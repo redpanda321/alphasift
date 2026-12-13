@@ -500,3 +500,79 @@ def test_snapshot_yahoo_and_quotes_scrub_nonfinite_bool_and_empty():
     good_df = pd.DataFrame({"Close": [float("inf"), 320.5]})
     good_quotes = fetch_yahoo_quotes(["0700.HK"], download=lambda *a, **k: good_df)
     assert good_quotes.to_dict("records") == [{"code": "0700.HK", "price": 320.5}]
+
+    # float("nan") longName/currency/exchange must not shadow shortName or produce "nan"
+    nan_text_quote = _quote(
+        "9988.HK",
+        2e12,
+        longName=float("nan"),
+        shortName="Alibaba",
+        currency=float("nan"),
+        financialCurrency=float("nan"),
+        fullExchangeName="N/A",
+        exchange="HKG",
+    )
+    nan_row = _quote_to_row(nan_text_quote, "Technology")
+    assert nan_row is not None
+    assert nan_row["name"] == "Alibaba"
+    assert nan_row["currency"] == ""
+    assert nan_row["exchange"] == "HKG"
+
+    # fetch_yahoo_quotes accepts bare string symbols, handles (Price, Ticker) MultiIndex & None download
+    price_ticker_df = pd.DataFrame(
+        {("Close", "0700.HK"): [310.0, -1.0], ("Volume", "0700.HK"): [100, 200]},
+        index=pd.date_range("2026-05-01", periods=2),
+    )
+    price_ticker_df.columns = pd.MultiIndex.from_tuples(price_ticker_df.columns, names=["Price", "Ticker"])
+    pt_quotes = fetch_yahoo_quotes("0700.hk, N/A, 0700.HK", download=lambda *a, **k: price_ticker_df)
+    assert pt_quotes.to_dict("records") == [{"code": "0700.HK", "price": 310.0}]
+    assert fetch_yahoo_quotes(["0700.HK"], download=lambda *a, **k: None).empty
+    assert fetch_yahoo_quotes(None).empty  # type: ignore[arg-type]
+
+
+def test_market_registry_and_suffix_guard_non_str_and_blank_heads():
+    for bad_market in (None, 123, True, float("nan"), ""):
+        with pytest.raises(ValueError, match="Unsupported market"):
+            get_market(bad_market)  # type: ignore[arg-type]
+
+    assert has_foreign_yahoo_suffix(" 0700.hk ") is True
+    for bad_code in ("   .HK", ".HK", None, 123, True, float("nan")):
+        assert has_foreign_yahoo_suffix(bad_code) is False  # type: ignore[arg-type]
+
+
+def test_snapshot_yahoo_guards_nonpositive_env_max_rows_and_bool_duplicate_closes(monkeypatch):
+    from alphasift.snapshot_yahoo import _DEFAULT_MAX_ROWS, _int_env, fetch_yahoo_quotes, fetch_yahoo_snapshot
+
+    for bad_env in ("true", "false", "not-an-int"):
+        monkeypatch.setenv("ALPHASIFT_YAHOO_MAX_ROWS", bad_env)
+        assert _int_env("ALPHASIFT_YAHOO_MAX_ROWS", _DEFAULT_MAX_ROWS) == _DEFAULT_MAX_ROWS
+
+    # Boolean max_rows must fall back to ALPHASIFT_YAHOO_MAX_ROWS rather than truncating to 1 row
+    def fake_screen(query, size=250, offset=0, **_kwargs):
+        if offset == 0:
+            return {
+                "total": 2,
+                "quotes": [
+                    _quote("0700.HK", 3e12, regularMarketPrice=320.0),
+                    _quote("9988.HK", 2e12, regularMarketPrice=85.0),
+                ],
+            }
+        return {"total": 2, "quotes": []}
+
+    monkeypatch.setenv("ALPHASIFT_YAHOO_MAX_ROWS", "10")
+    df_bool = fetch_yahoo_snapshot("hk", max_rows=True, screen=fake_screen)  # type: ignore[arg-type]
+    assert len(df_bool) == 2
+
+    # fetch_yahoo_quotes must ignore boolean Close cells and handle duplicate Close columns safely
+    bool_df = pd.DataFrame({"Close": [True, False]})
+    assert fetch_yahoo_quotes(["0700.HK"], download=lambda *a, **k: bool_df).empty
+
+    dup_close_df = pd.concat(
+        [
+            pd.DataFrame({"Close": [315.0, True]}),
+            pd.DataFrame({"Close": [999.0, 999.0]}),
+        ],
+        axis=1,
+    )
+    dup_quotes = fetch_yahoo_quotes(["0700.HK"], download=lambda *a, **k: dup_close_df)
+    assert dup_quotes.to_dict("records") == [{"code": "0700.HK", "price": 315.0}]

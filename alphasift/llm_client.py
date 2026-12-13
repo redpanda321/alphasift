@@ -10,6 +10,8 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
+from alphasift.jsonutil import finite_float, safe_int
+
 logger = logging.getLogger(__name__)
 
 _DASHSCOPE = ("https://dashscope.aliyuncs.com/compatible-mode/v1", ("DASHSCOPE_API_KEY", "QWEN_API_KEY"))
@@ -41,7 +43,10 @@ _NATIVE_PROVIDER_HOSTS: dict[str, str] = {
 
 def _is_foreign_gateway_url(url: str, provider: str) -> bool:
     """Return True when ``url`` is a different vendor's native gateway hostname."""
-    host = (urlsplit(str(url or "").strip()).hostname or "").lower()
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
     owner = _NATIVE_PROVIDER_HOSTS.get(host) if host else None
     if not owner:
         return False
@@ -94,7 +99,7 @@ class LLMAttempt:
 
 
 def normalize_model(model: str, protocol: str = "openai") -> str:
-    model = model.strip()
+    model = str(model or "").strip()
     if protocol == "openrouter" and not model.startswith("openrouter/"):
         return f"openrouter/{model}"
     if "/" in model:
@@ -103,10 +108,13 @@ def normalize_model(model: str, protocol: str = "openai") -> str:
 
 
 def split_model(model: str) -> tuple[str, str]:
-    prefix, slash, name = model.partition("/")
+    text = str(model or "").strip()
+    prefix, slash, name = text.partition("/")
+    prefix = prefix.strip()
+    name = name.strip()
     if slash and prefix in _GATEWAYS:
         return ("dashscope" if prefix == "qwen" else prefix), name
-    return "openai", model
+    return "openai", text
 
 
 def gateway_api_keys(provider: str) -> list[str]:
@@ -116,7 +124,8 @@ def gateway_api_keys(provider: str) -> list[str]:
             keys = [key.strip() for key in value.split(",") if key.strip()]
             if keys:
                 return keys
-    for name in _GATEWAYS[provider][1]:
+    env_names = _GATEWAYS.get(provider, ("", ()))[1]
+    for name in env_names:
         if key := os.getenv(name, "").strip():
             return [key]
     return []
@@ -125,27 +134,24 @@ def gateway_api_keys(provider: str) -> list[str]:
 def gateway_base_url(provider: str, override: str = "") -> str:
     env_name = _BASE_URL_ENV.get(provider)
     configured_url = os.getenv(env_name, "").strip() if env_name else ""
-    url = (override.strip() or configured_url or _GATEWAYS[provider][0]).rstrip("/")
+    default_url = _GATEWAYS.get(provider, _GATEWAYS["openai"])[0]
+    url = (str(override or "").strip() or configured_url or default_url).rstrip("/")
     if provider == "ollama" and not url.endswith("/v1"):
         url += "/v1"
     return url
 
 
-def configuration_error(channels: list[dict[str, object]], config_path: str) -> str:
-    if config_path:
-        return (
-            "LITELLM_CONFIG (Router YAML) is unsupported. Unset LITELLM_CONFIG and migrate each "
-            "route to LLM_CHANNELS=primary,backup with LLM_PRIMARY_PROTOCOL=openai, "
-            "LLM_PRIMARY_BASE_URL=<OpenAI-compatible base URL>, LLM_PRIMARY_API_KEY=<key> "
-            "(or LLM_PRIMARY_API_KEYS=<key1,key2>), and LLM_PRIMARY_MODELS=<model>. "
-            "Repeat with LLM_BACKUP_* for the next route."
-        )
-    if any(str(channel.get("protocol", "openai")) not in _CHANNEL_PROTOCOLS for channel in channels):
-        return (
-            "Unsupported LLM channel protocol. Set LLM_<NAME>_PROTOCOL=openai and "
-            "LLM_<NAME>_BASE_URL to an OpenAI-compatible endpoint. For Claude, use "
-            "https://api.anthropic.com/v1."
-        )
+def configuration_error(channels: list[dict[str, object]]) -> str:
+    for channel in channels or []:
+        if not isinstance(channel, dict):
+            continue
+        proto = str(channel.get("protocol") or "openai").strip().lower() or "openai"
+        if proto not in _CHANNEL_PROTOCOLS:
+            return (
+                "Unsupported LLM channel protocol. Set LLM_<NAME>_PROTOCOL=openai and "
+                "LLM_<NAME>_BASE_URL to an OpenAI-compatible endpoint. For Claude, use "
+                "https://api.anthropic.com/v1."
+            )
     return ""
 
 
@@ -159,38 +165,49 @@ def build_attempts(
 ) -> list[LLMAttempt]:
     """Try the primary model, remaining channel models, then direct fallbacks."""
     primary_provider, primary_name = split_model(model)
+    clean_api_key = str(api_key or "").strip()
+    clean_base_url = str(base_url or "").strip()
     primary_keys = gateway_api_keys(primary_provider)
-    if api_key and (
-        primary_provider != "gemini" or primary_keys[:1] != [api_key] or os.getenv("LLM_API_KEY", "").strip()
+    if clean_api_key and (
+        primary_provider != "gemini" or primary_keys[:1] != [clean_api_key] or os.getenv("LLM_API_KEY", "").strip()
     ):
-        primary_keys = [api_key]
+        primary_keys = [clean_api_key]
 
     def direct_attempts(candidate: str) -> list[LLMAttempt]:
         provider, name = split_model(candidate)
         same_provider = provider == primary_provider
-        url = gateway_base_url(provider, base_url if same_provider else "")
+        url = gateway_base_url(provider, clean_base_url if same_provider else "")
         # Never forward an OpenAI fallback model (e.g. gpt-4o) to OPENAI_BASE_URL when
         # OPENAI_BASE_URL points at a non-OpenAI native gateway (e.g. api.deepseek.com).
         if not same_provider and provider == "openai" and _is_foreign_gateway_url(url, provider):
             return []
         keys = primary_keys if same_provider else gateway_api_keys(provider)
-        if not keys and (provider == "ollama" or (same_provider and base_url)):
+        if not keys and (provider == "ollama" or (same_provider and clean_base_url)):
             keys = [""]
         return [LLMAttempt(url, name, key) for key in keys if name]
 
     primary_channels: list[LLMAttempt] = []
     remaining_channels: list[LLMAttempt] = []
-    for channel in channels:
-        protocol = str(channel.get("protocol", "openai"))
+    for channel in channels or []:
+        if not isinstance(channel, dict):
+            continue
+        protocol = str(channel.get("protocol", "openai") or "openai").strip() or "openai"
         models = channel.get("models")
         channel_keys = channel.get("api_keys")
         channel_url = str(channel.get("base_url") or "")
         for value in models if isinstance(models, list) else []:
-            provider, name = split_model(normalize_model(str(value), protocol))
+            cleaned_value = str(value or "").strip() if value is not None else ""
+            if not cleaned_value:
+                continue
+            provider, name = split_model(normalize_model(cleaned_value, protocol))
             same_provider = provider == primary_provider
             default_origin = _GATEWAYS.get(provider, ("", ()))[0].rstrip("/")
-            url = gateway_base_url(provider, channel_url or (base_url if same_provider else ""))
-            explicit_keys = [str(k or "") for k in channel_keys] if isinstance(channel_keys, list) else []
+            url = gateway_base_url(provider, channel_url or (clean_base_url if same_provider else ""))
+            explicit_keys = (
+                [str(k).strip() for k in channel_keys if k is not None and str(k).strip()]
+                if isinstance(channel_keys, list)
+                else []
+            )
             keys: list[str]
             if explicit_keys:
                 keys = explicit_keys
@@ -204,21 +221,35 @@ def build_attempts(
             target.extend(LLMAttempt(url, name, key) for key in keys if name)
 
     attempts = [*primary_channels, *direct_attempts(model), *remaining_channels]
-    for fallback in fallback_models:
-        attempts.extend(direct_attempts(fallback.strip()))
+    for fallback in fallback_models or []:
+        cleaned_fb = str(fallback or "").strip() if isinstance(fallback, str) else ""
+        if cleaned_fb:
+            attempts.extend(direct_attempts(cleaned_fb))
     return list(dict.fromkeys(attempts))
 
 
 def _validated_endpoint(base_url: str) -> str:
-    cleaned = str(base_url or "").strip()
-    parsed = urlsplit(cleaned)
+    if isinstance(base_url, bool):
+        raise LLMClientError("Invalid LLM endpoint URL")
+    raw = str(base_url or "")
+    if any(ord(ch) < 32 for ch in raw):
+        raise LLMClientError("Invalid LLM endpoint URL")
+    cleaned = raw.strip().rstrip("/")
+    if any(ch.isspace() for ch in cleaned):
+        raise LLMClientError("Invalid LLM endpoint URL")
+    if cleaned.lower().endswith("/chat/completions"):
+        cleaned = cleaned[: -len("/chat/completions")].rstrip("/")
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        raise LLMClientError("Invalid LLM endpoint URL") from None
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
         raise LLMClientError("Invalid LLM endpoint URL")
     if parsed.username or parsed.password:
         raise LLMClientError("Invalid LLM endpoint URL: embedded credentials disallowed")
     if parsed.query or parsed.fragment or "?" in cleaned or "#" in cleaned:
         raise LLMClientError("Invalid LLM endpoint URL: query and fragment disallowed")
-    return cleaned.rstrip("/")
+    return cleaned
 
 
 def supports_reasoning_effort(attempt: LLMAttempt) -> bool:
@@ -243,13 +274,22 @@ def complete(
 ) -> str:
     """Make one request and return the first assistant message's text."""
     endpoint_base = _validated_endpoint(attempt.base_url)
-    payload: dict[str, object] = {"model": attempt.model, "messages": messages, "temperature": temperature}
+    parsed_temp = finite_float(temperature)
+    eff_temperature = 0.2 if parsed_temp is None else min(max(parsed_temp, 0.0), 2.0)
+    parsed_timeout = finite_float(timeout)
+    eff_timeout = parsed_timeout if (parsed_timeout is not None and parsed_timeout > 0.0) else 60.0
+    payload: dict[str, object] = {
+        "model": attempt.model,
+        "messages": messages,
+        "temperature": eff_temperature,
+    }
     eff_tokens: int | None = None
-    if max_tokens is not None and int(max_tokens) > 0:
-        eff_tokens = int(max_tokens)
+    parsed_tokens = safe_int(max_tokens, default=0)
+    if parsed_tokens > 0:
+        eff_tokens = parsed_tokens
         payload["max_tokens"] = eff_tokens
-    if reasoning_effort and supports_reasoning_effort(attempt):
-        payload["reasoning_effort"] = str(reasoning_effort)
+    if isinstance(reasoning_effort, str) and (eff_effort := reasoning_effort.strip()) and supports_reasoning_effort(attempt):
+        payload["reasoning_effort"] = eff_effort
     if response_format is not None:
         payload["response_format"] = response_format
     headers = {"Authorization": f"Bearer {attempt.api_key}"} if attempt.api_key else {}
@@ -258,7 +298,7 @@ def complete(
             f"{endpoint_base}/chat/completions",
             headers=headers,
             json=payload,
-            timeout=timeout,
+            timeout=eff_timeout,
             allow_redirects=False,
         )
     except requests.RequestException as exc:
@@ -267,7 +307,7 @@ def complete(
             raise LLMClientError("LLM request timed out", timed_out=True) from None
         raise LLMClientError("LLM HTTP request failed") from None
 
-    status = response.status_code
+    status = safe_int(getattr(response, "status_code", 0), default=0)
     if not silent:
         logger.debug("LLM HTTP status %d", status)
     if not 200 <= status < 300:
@@ -315,7 +355,10 @@ def _provider_reason(response: requests.Response, api_key: str) -> str:
     if isinstance(body, list) and body:
         body = body[0]
     error = body.get("error", body) if isinstance(body, dict) else None
-    reason = error.get("message") if isinstance(error, dict) else error
+    if isinstance(error, dict):
+        reason = error.get("message") or error.get("msg") or body.get("detail") or body.get("msg")
+    else:
+        reason = error
     if not isinstance(reason, str):
         return ""
     reason = " ".join(reason.split())
@@ -333,7 +376,11 @@ def _response_error(response: requests.Response, *, check_json_mode: bool, api_k
     timed_out = status in (408, 504)
     # Error bodies can echo credentials and prompts: classify on the raw text, but only
     # surface the provider's short message field, truncated and with the key redacted.
-    detail = response.text.lower() if check_json_mode and status in (400, 415, 422) else ""
+    detail = (
+        str(getattr(response, "text", "") or "").lower()
+        if check_json_mode and status in (400, 415, 422)
+        else ""
+    )
     rejected = (
         ("response_format" in detail or "json_object" in detail or "json mode" in detail)
         and any(tok in detail for tok in ("unsupported", "not support", "invalid", "unrecognized", "unknown", "disabled", "disallowed"))

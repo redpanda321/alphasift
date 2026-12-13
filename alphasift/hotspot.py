@@ -19,12 +19,30 @@ from alphasift.industry import (
     load_board_heat_trends,
 )
 from alphasift.normalize import normalize_code as _normalize_code  # strict: free-text paths
-from alphasift.jsonutil import atomic_write_strict_json, dumps_strict_json, finite_float
+from alphasift.jsonutil import atomic_write_strict_json, dumps_strict_json, finite_float, safe_int
 
 
 def _finite_or_default(value: object, default: float) -> float:
     parsed = finite_float(value)
     return parsed if parsed is not None else default
+
+
+def _bounded_int(value: object, *, default: int, minimum: int = 0) -> int:
+    return max(safe_int(value, default=default), minimum)
+
+
+def _safe_path(path_like: object) -> Path | None:
+    if path_like is None or isinstance(path_like, bool):
+        return None
+    if isinstance(path_like, Path):
+        return path_like if path_like.parts else None
+    if isinstance(path_like, str):
+        text = path_like.strip()
+        if not text:
+            return None
+        path = Path(text)
+        return path if path.parts else None
+    return None
 
 
 HOTSPOT_STAGES = (
@@ -265,9 +283,9 @@ def assign_stock_roles(scored_rows: list[dict[str, Any] | HotspotStock]) -> list
     stocks = sorted(
         stocks,
         key=lambda item: (
-            item.hot_stock_score,
-            item.change_pct if item.change_pct is not None else -999.0,
-            item.amount if item.amount is not None else -1.0,
+            _finite_or_default(item.hot_stock_score, 0.0),
+            _finite_or_default(item.change_pct, -999.0),
+            _finite_or_default(item.amount, -1.0),
             item.code,
         ),
         reverse=True,
@@ -275,18 +293,19 @@ def assign_stock_roles(scored_rows: list[dict[str, Any] | HotspotStock]) -> list
     if not stocks:
         return []
 
-    top_score = stocks[0].hot_stock_score
+    top_score = _finite_or_default(stocks[0].hot_stock_score, 0.0)
     for idx, stock in enumerate(stocks):
-        change = stock.change_pct or 0.0
-        if idx == 0 and stock.hot_stock_score >= 70:
+        score = _finite_or_default(stock.hot_stock_score, 0.0)
+        change = _finite_or_default(stock.change_pct, 0.0)
+        if idx == 0 and score >= 70:
             role = "核心龙头"
-        elif idx <= 2 and stock.hot_stock_score >= max(68.0, top_score - 8.0) and change >= 5.0:
+        elif idx <= 2 and score >= max(68.0, top_score - 8.0) and change >= 5.0:
             role = "核心龙头"
-        elif stock.hot_stock_score >= 62.0 and change >= 3.0:
+        elif score >= 62.0 and change >= 3.0:
             role = "助攻"
-        elif stock.hot_stock_score >= 48.0 and change >= 0:
+        elif score >= 48.0 and change >= 0:
             role = "补涨"
-        elif stock.hot_stock_score >= 38.0:
+        elif score >= 38.0:
             role = "后排"
         else:
             role = "掉队"
@@ -326,7 +345,7 @@ def discover_hotspots(
             source_errors.append(f"{label}: returned no hotspot rows")
 
     if not rows:
-        if fallback_cache_path and not source_errors and provider_used == "none":
+        if _safe_path(fallback_cache_path) is not None and not source_errors and provider_used == "none":
             source_errors.append("none: no live provider requested")
         fallback = _load_fallback_hotspots(
             fallback_cache_path,
@@ -380,7 +399,8 @@ def discover_hotspots(
             aliases=[topic],
         ))
 
-    ranked = sorted(summaries, key=_hotspot_sort_key, reverse=True)[:max(int(top), 0)]
+    top_limit = _bounded_int(top, default=20, minimum=0)
+    ranked = sorted(summaries, key=_hotspot_sort_key, reverse=True)[:top_limit]
     for summary in ranked:
         provider_obj = next((obj for label, obj in provider_chain if label == provider_used), None)
         stocks = _load_scored_constituents(
@@ -583,17 +603,18 @@ def get_hotspot_detail(
     _finalize_summary_quality(summary, stock_count=len(stocks))
 
     timeline: list[TimelineEvent] = []
-    if timeline_path:
+    safe_timeline = _safe_path(timeline_path)
+    if safe_timeline is not None:
         try:
-            timeline = load_hotspot_timeline(timeline_path, topic=summary.canonical_topic or topic_text)
+            timeline = load_hotspot_timeline(safe_timeline, topic=summary.canonical_topic or topic_text)
             if summary.canonical_topic and summary.canonical_topic != topic_text:
-                timeline.extend(load_hotspot_timeline(timeline_path, topic=topic_text))
+                timeline.extend(load_hotspot_timeline(safe_timeline, topic=topic_text))
                 timeline = _dedupe_timeline(timeline)
         except Exception as exc:  # noqa: BLE001 - timeline is evidence, not a hard dependency.
             summary.source_errors = _dedupe_errors([*summary.source_errors, f"timeline: {exc}"])
             _add_missing_fields(summary, ["timeline"])
             _finalize_summary_quality(summary, stock_count=len(stocks))
-    capped_stocks = stocks[:max(int(top_stocks), 0)]
+    capped_stocks = stocks[:_bounded_int(top_stocks, default=10, minimum=0)]
     route = build_hotspot_route(summary, timeline, capped_stocks)
     return HotspotDetail(summary=summary, stocks=capped_stocks, timeline=timeline, route=route)
 
@@ -794,6 +815,8 @@ def _resolve_provider_chain(
     provider: str | object,
     source_errors: list[str],
 ) -> list[tuple[str, object | None]]:
+    if provider is None or isinstance(provider, bool):
+        return [("none", None)]
     if not isinstance(provider, str):
         return [(_provider_label(provider), provider)]
 
@@ -830,7 +853,7 @@ def _load_board_summaries(
         ("concept", "stock_board_concept_name_em"),
         ("industry", "stock_board_industry_name_em"),
     ]
-    limit = max(int(max_boards), 1)
+    limit = _bounded_int(max_boards, default=80, minimum=1)
     for source, method_name in specs:
         frame = _call_provider_frame(
             provider,
@@ -853,10 +876,10 @@ def _load_board_summaries(
 
 
 def _normalize_board_rows(frame: pd.DataFrame, *, source: str) -> list[dict[str, Any]]:
-    if frame is None or frame.empty:
+    if frame is None or not isinstance(frame, pd.DataFrame) or frame.empty:
         return []
     rows: list[dict[str, Any]] = []
-    for idx, row in frame.iterrows():
+    for pos, (_, row) in enumerate(frame.iterrows(), start=1):
         topic = _safe_text(_row_value(row, [
             "topic",
             "board",
@@ -870,13 +893,13 @@ def _normalize_board_rows(frame: pd.DataFrame, *, source: str) -> list[dict[str,
             continue
         rank = _safe_float(_row_value(row, ["rank", "排名", "序号"]))
         if rank is None:
-            rank = float(idx + 1)
+            rank = float(pos)
         change_pct = _safe_float(_row_value(row, ["change_pct", "涨跌幅", "涨幅"]))
         heat_score = compute_hotspot_heat_score(change_pct, rank)
         rows.append({
             "topic": topic,
             "source": source,
-            "rank": int(rank) if rank is not None else None,
+            "rank": safe_int(rank, default=pos),
             "change_pct": change_pct,
             "heat_score": heat_score,
         })
@@ -980,7 +1003,23 @@ def _normalize_stock_rows(frame: pd.DataFrame) -> list[HotspotStock]:
 
 def _coerce_hotspot_stock(item: dict[str, Any] | HotspotStock) -> HotspotStock:
     if isinstance(item, HotspotStock):
-        stock = item
+        stock = HotspotStock(
+            code=_normalize_code(item.code) or _safe_text(item.code),
+            name=_safe_text(item.name),
+            change_pct=finite_float(item.change_pct),
+            amount=finite_float(item.amount),
+            turnover_rate=finite_float(item.turnover_rate),
+            volume_ratio=finite_float(item.volume_ratio),
+            net_inflow=finite_float(item.net_inflow),
+            is_limit_up=bool(item.is_limit_up),
+            active_days=_bounded_int(item.active_days, default=0, minimum=0),
+            evidence_count=_bounded_int(item.evidence_count, default=0, minimum=0),
+            role=_safe_text(item.role),
+            hot_stock_score=_finite_or_default(item.hot_stock_score, 0.0),
+            source=_safe_text(item.source),
+            source_confidence=finite_float(item.source_confidence),
+            fallback_used=bool(item.fallback_used),
+        )
     else:
         stock = HotspotStock(
             code=_normalize_code(_row_value(item, ["code", "代码"])),
@@ -991,16 +1030,19 @@ def _coerce_hotspot_stock(item: dict[str, Any] | HotspotStock) -> HotspotStock:
             volume_ratio=_safe_float(_row_value(item, ["volume_ratio", "量比"])),
             net_inflow=_safe_float(_row_value(item, ["net_inflow", "主力净流入"])),
             is_limit_up=_safe_bool(_row_value(item, ["is_limit_up", "涨停"])),
-            active_days=int(_safe_float(_row_value(item, ["active_days", "连续活跃"])) or 0),
-            evidence_count=int(_safe_float(_row_value(item, ["evidence_count", "证据数"])) or 0),
+            active_days=_bounded_int(_row_value(item, ["active_days", "连续活跃"]), default=0, minimum=0),
+            evidence_count=_bounded_int(_row_value(item, ["evidence_count", "证据数"]), default=0, minimum=0),
             role=_safe_text(item.get("role")),
-            hot_stock_score=_safe_float(item.get("hot_stock_score")) or 0.0,
+            hot_stock_score=_finite_or_default(item.get("hot_stock_score"), 0.0),
             source=_safe_text(item.get("source")),
             source_confidence=_safe_float(item.get("source_confidence")),
             fallback_used=_safe_bool(item.get("fallback_used")),
         )
-    if stock.hot_stock_score <= 0:
+    score_val = finite_float(stock.hot_stock_score)
+    if score_val is None or score_val <= 0:
         stock.hot_stock_score = score_hotspot_stock(asdict(stock))
+    else:
+        stock.hot_stock_score = round(score_val, 4)
     return stock
 
 
@@ -1134,10 +1176,17 @@ def _resolve_topic_from_candidates(
         candidate_topic = _safe_text(candidate.get("topic") or candidate.get("name"))
         if not candidate_topic:
             continue
+        raw_aliases = candidate.get("aliases")
+        if isinstance(raw_aliases, (list, tuple, set)):
+            extra_aliases = list(raw_aliases)
+        elif isinstance(raw_aliases, str):
+            extra_aliases = [part.strip() for part in raw_aliases.replace("，", ",").split(",") if part.strip()]
+        else:
+            extra_aliases = []
         aliases = _dedupe_texts([
             candidate_topic,
             candidate.get("name"),
-            *candidate.get("aliases", []),
+            *extra_aliases,
         ])
         confidence, match_type = _topic_match_score(query, aliases)
         if confidence < 0.3:
@@ -1221,10 +1270,11 @@ def _load_hotspot_cache_for_fallback(
     *,
     source_errors: list[str],
 ) -> list[HotspotSummary]:
-    if not fallback_cache_path:
+    safe_path = _safe_path(fallback_cache_path)
+    if safe_path is None:
         return []
     try:
-        return load_hotspots_json(fallback_cache_path)
+        return load_hotspots_json(safe_path)
     except FileNotFoundError:
         return []
     except Exception as exc:  # noqa: BLE001 - fallback cache must not wipe live detail data.
@@ -1366,7 +1416,7 @@ def _build_route_from_timeline(
         grouped.setdefault(date, []).append(event)
 
     route: list[HotspotRouteItem] = []
-    for date in sorted(grouped.keys(), reverse=True)[:max(int(max_items), 1)]:
+    for date in sorted(grouped.keys(), reverse=True)[:_bounded_int(max_items, default=5, minimum=1)]:
         day_events = sorted(
             grouped[date],
             key=lambda item: (item.impact_score, item.published_at, item.source, item.title),
@@ -1404,8 +1454,9 @@ def _build_summary_route_item(
     max_description_chars: int,
 ) -> HotspotRouteItem:
     leaders = summary.leaders or [stock.name for stock in stocks[:3] if stock.name]
+    heat_val = _finite_or_default(summary.heat_score, 50.0)
     parts = [
-        f"{summary.topic or summary.name} heat {summary.heat_score:.1f}",
+        f"{summary.topic or summary.name} heat {heat_val:.1f}",
         f"stage {summary.stage}" if summary.stage else "",
         "leaders " + ", ".join(leaders[:3]) if leaders else "",
     ]
@@ -1437,7 +1488,7 @@ def _event_day(value: str) -> str:
 
 def _compact_text(value: str, max_chars: int) -> str:
     text = " ".join(_safe_text(value).split())
-    limit = max(int(max_chars), 20)
+    limit = _bounded_int(max_chars, default=180, minimum=20)
     if len(text) <= limit:
         return text
     return text[: max(limit - 3, 0)].rstrip() + "..."
@@ -1460,10 +1511,11 @@ def _load_fallback_hotspots(
     source_errors: list[str],
     top: int,
 ) -> HotspotResults | None:
-    if not fallback_cache_path:
+    safe_path = _safe_path(fallback_cache_path)
+    if safe_path is None:
         return None
     try:
-        hotspots = load_hotspots_json(fallback_cache_path)
+        hotspots = load_hotspots_json(safe_path)
     except FileNotFoundError:
         return None
     except Exception as exc:  # noqa: BLE001 - malformed fallback cache should not crash live flow.
@@ -1471,9 +1523,9 @@ def _load_fallback_hotspots(
         return None
     if not hotspots:
         return None
-    stale_age = _cache_stale_age_hours(fallback_cache_path)
+    stale_age = _cache_stale_age_hours(safe_path)
     return _with_result_metadata(
-        hotspots[:max(int(top), 0)],
+        hotspots[:_bounded_int(top, default=20, minimum=0)],
         provider_used="last_good_cache",
         fallback_used=True,
         source_errors=source_errors or ["none: no live hotspot rows"],
@@ -1488,9 +1540,10 @@ def _find_fallback_hotspot(
     *,
     source_errors: list[str],
 ) -> HotspotSummary | None:
-    if not fallback_cache_path or not topic:
+    safe_path = _safe_path(fallback_cache_path)
+    if safe_path is None or not topic:
         return None
-    hotspots = _load_hotspot_cache_for_fallback(fallback_cache_path, source_errors=source_errors)
+    hotspots = _load_hotspot_cache_for_fallback(safe_path, source_errors=source_errors)
     resolution = _resolve_topic_from_candidates(
         topic,
         _topic_candidates_from_hotspots(hotspots, source="cache"),
@@ -1545,12 +1598,14 @@ def _apply_summary_metadata(
 
 
 def _cache_stale_age_hours(path_like: str | Path | None) -> float | None:
-    if not path_like:
+    path = _safe_path(path_like)
+    if path is None:
         return None
-    path = Path(path_like)
-    if not path.exists():
+    try:
+        stat = path.stat()
+    except OSError:
         return None
-    modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    modified = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
     age_hours = (datetime.now(timezone.utc) - modified).total_seconds() / 3600.0
     return round(max(age_hours, 0.0), 4)
 
@@ -1585,10 +1640,8 @@ def _dedupe_errors(source_errors: list[str]) -> list[str]:
 
 
 def _load_history_trends(history_path: str | Path | None) -> dict[str, dict[str, Any]]:
-    if not history_path:
-        return {}
-    path = Path(history_path)
-    if not path.is_file():
+    path = _safe_path(history_path)
+    if path is None or not path.is_file():
         return {}
     return load_board_heat_trends(path)
 
@@ -1698,8 +1751,16 @@ def _normalize_related_codes(value: object) -> list[str]:
 
 def _row_value(row: dict[str, Any] | pd.Series, columns: list[str]) -> Any:
     for column in columns:
-        if column in row:
-            return row.get(column)
+        if column not in row:
+            continue
+        val = row.get(column)
+        if isinstance(val, pd.Series):
+            val = next(
+                (elem for elem in val.tolist() if isinstance(elem, bool) or _safe_text(elem)),
+                None,
+            )
+        if isinstance(val, bool) or _safe_text(val):
+            return val
     return None
 
 

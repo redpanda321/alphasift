@@ -42,6 +42,7 @@ def test_mcp_initialize_tools_and_resources(tmp_path):
         "alphasift_markets_digest",
         "alphasift_daily_report",
         "alphasift_markets",
+        "alphasift_diagnose_stock",
     }
 
     res_list = server.handle_request({"jsonrpc": "2.0", "id": 4, "method": "resources/list"})
@@ -243,7 +244,7 @@ def test_mcp_stdio_subprocess_supports_line_and_content_length_framing(tmp_path)
         decoded_msgs.append(json.loads(raw[body_start : body_start + length].decode("utf-8")))
         pos = body_start + length
     assert [m["id"] for m in decoded_msgs] == [10, 11]
-    assert len(decoded_msgs[1]["result"]["tools"]) == 14
+    assert len(decoded_msgs[1]["result"]["tools"]) == 15
 
 
 def test_mcp_round9_security_and_strict_schema_validation(tmp_path):
@@ -702,5 +703,194 @@ def test_serve_mcp_rejects_non_finite_json_and_exits_cleanly_on_broken_pipe(tmp_
 
     ping_in = io.BytesIO(b'{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
     serve_mcp(cfg, in_stream=ping_in, out_stream=_BrokenOut())
+
+
+def test_mcp_validates_scan_trade_date_list_runs_market_and_safe_strategy_names(tmp_path):
+    from alphasift.mcp import MCPServer
+
+    server = MCPServer(Config(data_dir=tmp_path))
+
+    for bad_date in ("2026/11/28", "2026-99-99"):
+        resp = server.handle_request({
+            "jsonrpc": "2.0",
+            "id": 401,
+            "method": "tools/call",
+            "params": {
+                "name": "alphasift_scan_patterns",
+                "arguments": {"trade_date": bad_date},
+            },
+        })
+        assert resp is not None
+        assert resp["result"]["isError"] is True
+        assert "YYYY-MM-DD" in resp["result"]["content"][0]["text"]
+
+    bad_mkt = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 402,
+        "method": "tools/call",
+        "params": {
+            "name": "alphasift_list_runs",
+            "arguments": {"market": "mars"},
+        },
+    })
+    assert bad_mkt is not None
+    assert bad_mkt["result"]["isError"] is True
+
+    for tool_name in ("alphasift_list_runs", "alphasift_overview", "alphasift_doctor_data_sources"):
+        for unsafe_name in ("../secret", "dir/name"):
+            resp = server.handle_request({
+                "jsonrpc": "2.0",
+                "id": 403,
+                "method": "tools/call",
+                "params": {
+                    "name": tool_name,
+                    "arguments": {"strategy": unsafe_name},
+                },
+            })
+            assert resp is not None
+            assert resp["result"]["isError"] is True
+            assert "Unsafe strategy name" in resp["result"]["content"][0]["text"]
+
+
+def test_mcp_guards_framing_unicode_digits_urls_and_trimmed_dispatch(tmp_path):
+    import io
+    import pytest
+    from alphasift.mcp import MCPServer, _FramingError, read_stdio_message
+
+    with pytest.raises(_FramingError, match="Truncated MCP headers"):
+        read_stdio_message(io.BytesIO(b"Content-Length: 10\r\n"))
+
+    with pytest.raises(_FramingError, match="Missing or invalid Content-Length"):
+        read_stdio_message(io.BytesIO("Content-Length: ²³\r\n\r\n".encode("utf-8")))
+
+    server = MCPServer(Config(data_dir=tmp_path))
+
+    blank_method = server.handle_request({"jsonrpc": "2.0", "id": 501, "method": "   "})
+    assert blank_method is not None
+    assert blank_method["error"]["code"] == -32600
+
+    trimmed_tool = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 502,
+        "method": " tools/call ",
+        "params": {"name": " alphasift_markets ", "arguments": {"market": "cn"}},
+    })
+    assert trimmed_tool is not None
+    assert trimmed_tool["result"]["isError"] is False
+
+    trimmed_res = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 503,
+        "method": "resources/read",
+        "params": {"uri": " alphasift://markets "},
+    })
+    assert trimmed_res is not None
+    assert trimmed_res["result"]["contents"][0]["uri"] == "alphasift://markets"
+
+    for bad_url in ("https://", "https://bad host/a", "http://[bad"):
+        bad_url_resp = server.handle_request({
+            "jsonrpc": "2.0",
+            "id": 504,
+            "method": "tools/call",
+            "params": {
+                "name": "alphasift_daily_report",
+                "arguments": {"detail_url": bad_url},
+            },
+        })
+        assert bad_url_resp is not None
+        assert bad_url_resp["result"]["isError"] is True
+        assert "http:// or https:// URL" in bad_url_resp["result"]["content"][0]["text"]
+
+    ctl_name_resp = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 505,
+        "method": "tools/call",
+        "params": {
+            "name": "alphasift_get_strategy",
+            "arguments": {"name": "dual_low\x00"},
+        },
+    })
+    assert ctl_name_resp is not None
+    assert ctl_name_resp["result"]["isError"] is True
+    assert "Unsafe strategy name" in ctl_name_resp["result"]["content"][0]["text"]
+
+
+def test_mcp_prompts_list_get_and_validation(tmp_path):
+    from alphasift.mcp import MCPServer
+
+    server = MCPServer(Config(data_dir=tmp_path))
+
+    init_resp = server.handle_request({"jsonrpc": "2.0", "id": 600, "method": "initialize", "params": {}})
+    assert init_resp is not None
+    assert init_resp["result"]["capabilities"]["prompts"] == {"listChanged": False}
+
+    list_resp = server.handle_request({"jsonrpc": "2.0", "id": 601, "method": "prompts/list", "params": {}})
+    assert list_resp is not None
+    prompts = list_resp["result"]["prompts"]
+    names = [p["name"] for p in prompts]
+    assert names == [
+        "cn_post_close_audit",
+        "pattern_walk_forward_check",
+        "rules_vs_ai_attribution",
+        "global_market_screen",
+    ]
+
+    p1 = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 602,
+        "method": "prompts/get",
+        "params": {"name": " cn_post_close_audit ", "arguments": {"trade_date": "2026-12-04", "language": "en"}},
+    })
+    assert p1 is not None and "result" in p1
+    msg1 = p1["result"]["messages"][0]
+    assert msg1["role"] == "user" and msg1["content"]["type"] == "text"
+    assert "2026-12-04" in msg1["content"]["text"] and "alphasift_daily_report" in msg1["content"]["text"]
+
+    p2 = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 603,
+        "method": "prompts/get",
+        "params": {
+            "name": "pattern_walk_forward_check",
+            "arguments": {"pattern": "double_bottom_breakout", "exclude_regimes": "freezing,ebb", "cost_bps": "30"},
+        },
+    })
+    assert p2 is not None and "alphasift_replay_patterns" in p2["result"]["messages"][0]["content"]["text"]
+
+    p3 = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 604,
+        "method": "prompts/get",
+        "params": {"name": "rules_vs_ai_attribution", "arguments": {"market": "cn", "strategy": "capital_heat"}},
+    })
+    assert p3 is not None and "capital_heat" in p3["result"]["messages"][0]["content"]["text"]
+
+    p4 = server.handle_request({
+        "jsonrpc": "2.0",
+        "id": 605,
+        "method": "prompts/get",
+        "params": {"name": "global_market_screen", "arguments": {"market": "us", "top_n": "5"}},
+    })
+    assert p4 is not None and "alphasift_screen" in p4["result"]["messages"][0]["content"]["text"]
+
+    bad_cases = [
+        {"name": ""},
+        {"name": "nonexistent_prompt"},
+        {"name": "cn_post_close_audit", "arguments": "not-an-object"},
+        {"name": "cn_post_close_audit", "arguments": {"unknown_arg": "1"}},
+        {"name": "cn_post_close_audit", "arguments": {"trade_date": "2026-99-99"}},
+        {"name": "cn_post_close_audit", "arguments": {"language": "fr"}},
+        {"name": "cn_post_close_audit", "arguments": {"trade_date": True}},
+        {"name": "pattern_walk_forward_check", "arguments": {"exclude_regimes": "unknown_stage"}},
+        {"name": "pattern_walk_forward_check", "arguments": {"cost_bps": "500"}},
+        {"name": "rules_vs_ai_attribution", "arguments": {"market": "mars"}},
+        {"name": "rules_vs_ai_attribution", "arguments": {"strategy": "../etc/passwd"}},
+        {"name": "global_market_screen", "arguments": {"top_n": "99"}},
+    ]
+    for idx, bad_params in enumerate(bad_cases, start=610):
+        resp = server.handle_request({"jsonrpc": "2.0", "id": idx, "method": "prompts/get", "params": bad_params})
+        assert resp is not None and resp["error"]["code"] == -32602, f"Expected -32602 for {bad_params}, got {resp}"
+
+
 
 

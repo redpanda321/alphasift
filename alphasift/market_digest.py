@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -16,6 +16,7 @@ from alphasift.jsonutil import finite_float, safe_int
 from alphasift.market_news import fetch_region_market_news
 from alphasift.markets import get_market, latest_settled_close
 from alphasift.models import ScreenResult
+from alphasift.normalize import safe_bool, safe_text
 from alphasift.source_guard import call_with_timeout
 from alphasift.store import load_screen_result
 from alphasift.timeutil import parse_timestamp
@@ -32,10 +33,45 @@ MARKET_CN_NAMES: dict[str, str] = {
 _MARKET_NEWS_TIMEOUT_SEC = 8.0
 
 
-def _market_session_date(created_at: str, market: str) -> str:
-    parsed = parse_timestamp(created_at)
+def _normalize_markets(markets: Sequence[str] | str | None) -> list[str]:
+    if markets is None or isinstance(markets, (bool, dict, bytes, bytearray)):
+        return []
+    if isinstance(markets, str):
+        items: list[Any] = markets.split(",")
+    elif isinstance(markets, (list, tuple, set, Sequence)):
+        items = list(markets)
+    else:
+        return []
+    return list(
+        dict.fromkeys(
+            cleaned
+            for m in items
+            if (cleaned := safe_text(m).lower())
+        )
+    )
+
+
+def _created_at_sort_key(value: object) -> tuple[int, float, str]:
+    raw = safe_text(value)
+    parsed = parse_timestamp(raw) if raw else None
+    if parsed is not None:
+        return (1, parsed.astimezone(timezone.utc).timestamp(), raw)
+    return (0, 0.0, raw)
+
+
+def _market_session_date(created_at: object, market: str) -> str:
+    raw = safe_text(created_at)
+    if not raw:
+        return ""
+    parsed = parse_timestamp(raw)
     if parsed is None:
-        return str(created_at or "")[:10]
+        head = raw[:10]
+        if len(head) == 10:
+            try:
+                return date.fromisoformat(head).isoformat()
+            except ValueError:
+                return ""
+        return ""
     settled = latest_settled_close(market, parsed)
     if settled is not None:
         return settled[0].isoformat()
@@ -51,12 +87,16 @@ def load_multi_market_runs(
     trade_date: str | None = None,
 ) -> dict[str, list[ScreenResult]]:
     """Load latest (or trade_date-matched) saved runs grouped by market."""
-    req_markets = list(dict.fromkeys(str(m).strip().lower() for m in markets if str(m).strip()))
+    req_markets = _normalize_markets(markets)
     req_set = set(req_markets)
     if not req_set:
         return {}
 
-    target_runs_dir = Path(runs_dir).expanduser() if runs_dir is not None else (config.data_dir / "runs")
+    eff_trade_date = safe_text(trade_date) or None
+    has_custom_dir = runs_dir is not None and not isinstance(runs_dir, bool) and (
+        bool(str(runs_dir).strip()) if isinstance(runs_dir, Path) else bool(safe_text(runs_dir))
+    )
+    target_runs_dir = Path(runs_dir).expanduser() if has_custom_dir else (config.data_dir / "runs")
     grouped: dict[str, list[tuple[str, ScreenResult]]] = {m: [] for m in req_markets}
     if not target_runs_dir.is_dir():
         return {m: [] for m in req_markets}
@@ -66,11 +106,11 @@ def load_multi_market_runs(
             sr = load_screen_result(path, data_dir=config.data_dir)
         except Exception:  # noqa: BLE001
             continue
-        mkt = (sr.market or "cn").strip().lower()
+        mkt = safe_text(sr.market).lower() or "cn"
         if mkt not in req_set:
             continue
         sess_date = _market_session_date(sr.created_at or "", mkt)
-        if trade_date and sess_date != trade_date:
+        if eff_trade_date and sess_date != eff_trade_date:
             continue
         grouped.setdefault(mkt, []).append((sess_date, sr))
 
@@ -80,20 +120,25 @@ def load_multi_market_runs(
         if not candidates:
             out[mkt] = []
             continue
-        target_sess = trade_date or max((sd for sd, _ in candidates if sd), default="")
-        # Deduplicate by (strategy, track) keeping latest created_at for target session date
+        target_sess = eff_trade_date or max((sd for sd, _ in candidates if sd), default="")
+        # Deduplicate by (strategy, track) keeping latest created_at (UTC-normalized) for target session date
         by_key: dict[tuple[str, str], ScreenResult] = {}
         for sd, sr in candidates:
             if target_sess and sd != target_sess:
                 continue
-            tr = sr.track or ("ai" if sr.llm_ranked else "rules")
-            key = (str(sr.strategy), tr)
+            tr = safe_text(sr.track).lower() or ("ai" if safe_bool(sr.llm_ranked) is True else "rules")
+            key = (safe_text(sr.strategy), tr)
             prev = by_key.get(key)
-            if prev is None or str(sr.created_at or "") >= str(prev.created_at or ""):
+            if prev is None or _created_at_sort_key(sr.created_at) >= _created_at_sort_key(prev.created_at):
                 by_key[key] = sr
         runs = sorted(
             by_key.values(),
-            key=lambda r: (str(r.strategy), 0 if (r.track or "rules") == "rules" else 1),
+            key=lambda r: (
+                safe_text(r.strategy),
+                0
+                if (safe_text(r.track).lower() or ("ai" if safe_bool(r.llm_ranked) is True else "rules")) == "rules"
+                else 1,
+            ),
         )
         out[mkt] = runs
     return out
@@ -106,28 +151,40 @@ def _top_picks_for_market(
 ) -> list[dict[str, Any]]:
     by_code: dict[str, dict[str, Any]] = {}
     for st in strategy_entries:
-        sname = str(st.get("strategy") or "")
-        for pk in st.get("picks") or []:
-            code = str(pk.get("code") or "").strip()
+        if not isinstance(st, dict):
+            continue
+        sname = safe_text(st.get("strategy"))
+        raw_picks = st.get("picks")
+        for pk in raw_picks if isinstance(raw_picks, list) else []:
+            if not isinstance(pk, dict):
+                continue
+            code = safe_text(pk.get("code"))
             if not code:
                 continue
+            name_val = safe_text(pk.get("name"))
+            industry_val = safe_text(pk.get("industry"))
+            reason_val = safe_text(pk.get("ranking_reason"))
             item = by_code.setdefault(
                 code,
                 {
                     "code": code,
-                    "name": str(pk.get("name") or "").strip(),
-                    "industry": str(pk.get("industry") or "").strip(),
+                    "name": name_val,
+                    "industry": industry_val,
                     "strategies": [],
                     "scores": [],
                     "price": finite_float(pk.get("price")),
                     "pe_ratio": finite_float(pk.get("pe_ratio")),
                     "pb_ratio": finite_float(pk.get("pb_ratio")),
                     "change_pct": finite_float(pk.get("change_pct")),
-                    "ranking_reason": str(pk.get("ranking_reason") or "").strip(),
+                    "ranking_reason": reason_val,
                 },
             )
             if sname and sname not in item["strategies"]:
                 item["strategies"].append(sname)
+            if not item["name"] and name_val:
+                item["name"] = name_val
+            if not item["industry"] and industry_val:
+                item["industry"] = industry_val
             score_val = finite_float(pk.get("final_score"))
             if score_val is not None:
                 item["scores"].append(score_val)
@@ -136,8 +193,8 @@ def _top_picks_for_market(
                     finite_val = finite_float(pk.get(fld))
                     if finite_val is not None:
                         item[fld] = finite_val
-            if not item["ranking_reason"] and pk.get("ranking_reason"):
-                item["ranking_reason"] = str(pk.get("ranking_reason") or "").strip()
+            if not item["ranking_reason"] and reason_val:
+                item["ranking_reason"] = reason_val
 
     rows: list[dict[str, Any]] = []
     for item in by_code.values():
@@ -165,40 +222,62 @@ def render_market_digest_im_card(
     *,
     max_chars: int = IM_CARD_MAX_CHARS,
 ) -> str:
-    sections = digest.get("market_sections") or []
-    mkt_labels = "·".join(s.get("market_name") or str(s.get("market") or "").upper() for s in sections)
-    lines = [f"**AlphaSift 全球市场盘后精选 ({digest.get('trade_date', '-')})｜{mkt_labels or '多市场'}**"]
+    digest_dict = digest if isinstance(digest, dict) else {}
+    raw_sections = digest_dict.get("market_sections")
+    sections = [s for s in raw_sections if isinstance(s, dict)] if isinstance(raw_sections, list) else []
+    label_parts = [
+        safe_text(s.get("market_name")) or safe_text(s.get("market")).upper()
+        for s in sections
+    ]
+    mkt_labels = "·".join(lbl for lbl in label_parts if lbl)
+    trade_date_lbl = safe_text(digest_dict.get("trade_date")) or "-"
+    lines = [f"**AlphaSift 全球市场盘后精选 ({trade_date_lbl})｜{mkt_labels or '多市场'}**"]
     if sections:
         for sec in sections[:6]:
-            m_name = sec.get("market_name") or str(sec.get("market") or "").upper()
+            m_name = safe_text(sec.get("market_name")) or safe_text(sec.get("market")).upper() or "多市场"
             st_cnt = max(safe_int(sec.get("strategy_count"), default=0), 0)
-            top = sec.get("top_picks") or []
-            if top:
-                top_txt = "、".join(
-                    f"{p.get('code')} {str(p.get('name') or '')[:8]}({(finite_float(p.get('avg_final_score')) or 0.0):.1f}分)"
-                    for p in top[:3]
-                )
-                lines.append(f"- **{m_name}**（{st_cnt} 组策略 · {sec.get('trade_date', '-')}）：{top_txt}")
+            sec_date = safe_text(sec.get("trade_date")) or "-"
+            raw_top = sec.get("top_picks")
+            top = [p for p in raw_top if isinstance(p, dict)] if isinstance(raw_top, list) else []
+            top_items = []
+            for p in top[:3]:
+                code_txt = safe_text(p.get("code"))
+                if not code_txt:
+                    continue
+                name_txt = safe_text(p.get("name"), max_len=8)
+                score_val = finite_float(p.get("avg_final_score"))
+                score_num = 0.0 if score_val is None else score_val
+                label = f"{code_txt} {name_txt}".strip()
+                top_items.append(f"{label}({score_num:.1f}分)")
+            if top_items:
+                lines.append(f"- **{m_name}**（{st_cnt} 组策略 · {sec_date}）：{'、'.join(top_items)}")
             else:
                 lines.append(f"- **{m_name}**：今日无新增候选")
     else:
         lines.append("**概览**：所选市场暂无已保存的策略运行记录")
 
-    mnews = ((digest.get("market_news") or {}).get("items") or []) if isinstance(digest.get("market_news"), dict) else []
-    if mnews:
-        lines.append(f"**市场快讯**：{str(mnews[0].get('title') or '')[:55]}")
+    mnews_raw = digest_dict.get("market_news")
+    mnews = mnews_raw.get("items") if isinstance(mnews_raw, dict) else []
+    if isinstance(mnews, list) and mnews and isinstance(mnews[0], dict):
+        headline = " ".join(safe_text(mnews[0].get("title"), max_len=55).split())
+        if headline:
+            lines.append(f"**市场快讯**：{headline}")
 
-    detail_url = str(digest.get("detail_url") or "").strip()
+    raw_url = digest_dict.get("detail_url")
+    detail_url = "" if isinstance(raw_url, bool) else safe_text(raw_url)
     if detail_url:
         lines.append(f"🔗 在线交互看板与历史战绩：{detail_url}")
     lines.append("注：量化形态观测与回测基准，非投资建议。")
-    return ensure_im_card_length("\n".join(lines), max_chars=max_chars)
+    chars_limit = safe_int(max_chars, default=IM_CARD_MAX_CHARS)
+    if chars_limit <= 0:
+        chars_limit = IM_CARD_MAX_CHARS
+    return ensure_im_card_length("\n".join(lines), max_chars=chars_limit)
 
 
 def build_markets_digest(
     runs_by_market: dict[str, list[ScreenResult]],
     *,
-    markets: Sequence[str],
+    markets: Sequence[str] | str,
     trade_date: str | None = None,
     detail_url: str = "",
     include_news: bool = False,
@@ -207,7 +286,9 @@ def build_markets_digest(
     regional_news_collector: Callable[..., tuple[list[dict[str, Any]], list[str]]] | None = None,
 ) -> dict[str, Any]:
     """Build a multi-market post-close screening digest (object='MarketDigest')."""
-    req_markets = list(dict.fromkeys(str(m).strip().lower() for m in markets if str(m).strip()))
+    req_markets = _normalize_markets(markets)
+    runs_map = runs_by_market if isinstance(runs_by_market, dict) else {}
+    eff_trade_date = safe_text(trade_date) or None
     summary_names = (
         track_summary.get("strategy_names")
         if isinstance(track_summary, dict) and isinstance(track_summary.get("strategy_names"), dict)
@@ -223,14 +304,19 @@ def build_markets_digest(
     degradation: list[str] = []
 
     for mkt in req_markets:
-        runs = runs_by_market.get(mkt) or []
+        raw_runs = runs_map.get(mkt)
+        runs = (
+            [r for r in raw_runs if hasattr(r, "picks") and hasattr(r, "strategy")]
+            if isinstance(raw_runs, (list, tuple))
+            else []
+        )
         mkt_meta = get_market(mkt)
         sess_dates = [
-            _market_session_date(r.created_at or "", mkt)
+            sd
             for r in runs
-            if getattr(r, "created_at", "")
+            if getattr(r, "created_at", "") and (sd := _market_session_date(r.created_at or "", mkt))
         ]
-        mkt_date = trade_date or (max(sess_dates) if sess_dates else "-")
+        mkt_date = eff_trade_date or (max(sess_dates) if sess_dates else "-")
         if mkt_date and mkt_date != "-":
             session_dates.append(mkt_date)
         strat_entries = [_format_strategy_entry(r, display_names=display_names) for r in runs]
@@ -247,10 +333,10 @@ def build_markets_digest(
             "top_picks": top_picks,
         })
 
-    resolved_date = trade_date or (max(session_dates) if session_dates else datetime.now(timezone.utc).date().isoformat())
+    resolved_date = eff_trade_date or (max(session_dates) if session_dates else datetime.now(timezone.utc).date().isoformat())
 
     market_news_section: dict[str, Any] = {"items": [], "sources": [], "errors": []}
-    if include_news:
+    if safe_bool(include_news) is True:
         try:
             if regional_news_collector is not None:
                 n_items, n_sources = regional_news_collector(req_markets, limit=4)
@@ -264,8 +350,19 @@ def build_markets_digest(
                     timeout_sec=_MARKET_NEWS_TIMEOUT_SEC,
                     label="regional market news",
                 )
-            market_news_section["items"] = list(n_items or [])
-            market_news_section["sources"] = list(n_sources or [])
+            market_news_section["items"] = (
+                [item for item in n_items if isinstance(item, dict)]
+                if isinstance(n_items, (list, tuple, set))
+                else []
+            )
+            raw_sources = (
+                n_sources.split(",")
+                if isinstance(n_sources, str)
+                else (list(n_sources) if isinstance(n_sources, (list, tuple, set)) else [])
+            )
+            market_news_section["sources"] = list(
+                dict.fromkeys(s for src in raw_sources if (s := safe_text(src)))
+            )
         except Exception as exc:  # noqa: BLE001
             market_news_section["errors"].append(f"regional news skipped: {exc}")
 
@@ -275,7 +372,7 @@ def build_markets_digest(
         "trade_date": resolved_date,
         "market": "+".join(req_markets) or "global",
         "markets": req_markets,
-        "detail_url": str(detail_url or "").strip(),
+        "detail_url": "" if isinstance(detail_url, bool) else safe_text(detail_url),
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "strategy_display_names": display_names,
         "market_sections": sections,

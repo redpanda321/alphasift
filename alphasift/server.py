@@ -3,42 +3,70 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import base64
 import hashlib
+import hmac
 import html
+import json
 import math
+import os
 from dataclasses import asdict
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+import webbrowser
 
 import pandas as pd
 
 from alphasift.config import Config
 from alphasift.daily_report import build_daily_report, load_daily_report_runs
 from alphasift.daily_report_html import _safe_detail_url, render_daily_report_html
+from alphasift.diagnose import diagnose_stock
 from alphasift.doctor import doctor_data_sources, doctor_radar_readiness
 from alphasift.market_digest import build_markets_digest, load_multi_market_runs
 from alphasift.market_regime import compute_market_regime, compute_market_regime_series
-from alphasift.jsonutil import dumps_strict_json, finite_float
+from alphasift.jsonutil import dumps_strict_json, finite_float, safe_int
 from alphasift.markets import MARKETS, get_market
+from alphasift.normalize import safe_bool, safe_text
 from alphasift.overview import build_overview
 from alphasift.pack import PackError, load_pack, pack_dir
 from alphasift.pattern_replay import load_cn_benchmark, replay_patterns
 from alphasift.patterns import extract_mini_kline_bars, list_patterns, scan_patterns
 from alphasift.performance_history import build_strategy_performance_summary
+from alphasift.pipeline import screen
 from alphasift.report import build_run_report_payload
 from alphasift.result_schema import daily_report_schema, screen_result_schema
 from alphasift.run_history import build_strategy_run_summary
 from alphasift.source_history import build_data_source_history
-from alphasift.store import list_saved_runs, load_screen_result
-from alphasift.strategy import compare_strategies, list_strategies, match_strategies, strategy_facets
+from alphasift.store import list_saved_runs, load_screen_result, save_screen_result
+from alphasift.strategy import (
+    apply_strategy_overrides,
+    compare_strategies,
+    list_strategies,
+    load_all_strategies,
+    match_strategies,
+    strategy_facets,
+    strategy_to_yaml,
+)
 from alphasift.strategy_cards import build_strategy_cards
 from alphasift.strategy_templates import get_strategy_template, list_strategy_templates
 from alphasift.workbench_ui import render_workbench_html
+
+_MAX_POST_BODY_BYTES = 32_768
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_API_REDACTED_PATH_KEYS = frozenset({
+    "saved_path",
+    "path",
+    "report_path",
+    "fallback_snapshot_path",
+    "daily_history_cache_dir",
+    "directory",
+})
 
 
 def build_api_response(
@@ -48,11 +76,34 @@ def build_api_response(
     query: str = "",
 ) -> tuple[int, dict[str, Any]]:
     """Return an HTTP-ish status and JSON payload for a read-only API route."""
-    params = parse_qs(query, keep_blank_values=False)
+    raw_path = str(path or "").strip()
+    path = "/" if raw_path in {"", "/"} else f"/{raw_path.strip('/')}"
+    params = parse_qs(str(query or "").lstrip("?"), keep_blank_values=False)
     if path in {"", "/"}:
         return 200, _index_payload()
     if path == "/health":
         return 200, {"status": "ok", "service": "alphasift", "schema_version": 1}
+    if path == "/diagnose":
+        code_arg = _single(params, "code")
+        if not code_arg:
+            return 400, {"error": "missing_code", "message": "Query parameter 'code' is required."}
+        market_arg = (_single(params, "market") or "cn").lower()
+        include_ann = _bool_param(params, "announcements", False)
+        allow_live = _bool_param(params, "live", False)
+        runs_limit = _int_param(params, "runs_limit", 30, min_val=0, max_val=100)
+        bars_limit = _int_param(params, "bars_limit", 20, min_val=5, max_val=60)
+        try:
+            return 200, diagnose_stock(
+                code_arg,
+                market=market_arg,
+                config=config,
+                include_announcements=include_ann,
+                allow_live_fetch=allow_live,
+                runs_limit=runs_limit,
+                bars_limit=bars_limit,
+            )
+        except ValueError as exc:
+            return 400, {"error": "invalid_request", "message": str(exc)}
     if path == "/result-schema":
         return 200, screen_result_schema()
     if path == "/daily-report-schema":
@@ -82,13 +133,16 @@ def build_api_response(
                 "strategy": strategy_arg,
             }
         try:
-            return 200, build_overview(
-                config,
-                strategy_name=strategy_arg,
-                runs_limit=_int_param(params, "runs_limit", 5, min_val=1, max_val=200),
-                live_data_check=_bool_param(params, "live", False),
-                strategy_match=_strategy_match_params(params),
-                match_limit=_int_param(params, "match_limit", 5, min_val=1, max_val=100),
+            return 200, _redact_api_paths(
+                build_overview(
+                    config,
+                    strategy_name=strategy_arg,
+                    runs_limit=_int_param(params, "runs_limit", 5, min_val=1, max_val=200),
+                    live_data_check=_bool_param(params, "live", False),
+                    strategy_match=_strategy_match_params(params),
+                    match_limit=_int_param(params, "match_limit", 5, min_val=1, max_val=100),
+                ),
+                data_dir=config.data_dir,
             )
         except ValueError as exc:
             return 400, {"error": "invalid_request", "message": str(exc)}
@@ -100,12 +154,16 @@ def build_api_response(
                 "strategies": match_strategies(
                     config.strategies_dir,
                     **criteria,
-                    limit=_int_param(params, "limit", 20),
+                    limit=_int_param(params, "limit", 20, min_val=1, max_val=200),
                 ),
             }
+        all_strategies = [asdict(item) for item in list_strategies(config.strategies_dir)]
+        if "limit" in params:
+            limit = _int_param(params, "limit", 200, min_val=1, max_val=200)
+            all_strategies = all_strategies[:limit]
         return 200, {
             "schema_version": 1,
-            "strategies": [asdict(item) for item in list_strategies(config.strategies_dir)],
+            "strategies": all_strategies,
         }
     if path == "/strategy":
         strategy_name = _single(params, "name")
@@ -147,7 +205,7 @@ def build_api_response(
             return 200, build_strategy_cards(
                 config,
                 strategy_name=_single(params, "strategy") or None,
-                runs_limit=_int_param(params, "limit", 100),
+                runs_limit=_int_param(params, "limit", 100, min_val=1, max_val=200),
                 live_data_check=_bool_param(params, "live", False),
             )
         except ValueError as exc:
@@ -175,17 +233,20 @@ def build_api_response(
                 "message": str(exc),
                 "strategy": strategy_name or "",
             }
-        return 200, {
-            "schema_version": 1,
-            "status": result.get("status"),
-            "config": result.get("config", {}),
-            "strategy_requirements": result.get("strategy_requirements", {}),
-            "strategy_coverage": result.get("strategy_coverage", []),
-            "strategy_readiness_summary": result.get("strategy_readiness_summary", {}),
-            "health_summary": result.get("health_summary", {}),
-            "freshness_summary": result.get("freshness_summary", {}),
-            "recommendations": result.get("recommendations", []),
-        }
+        return 200, _redact_api_paths(
+            {
+                "schema_version": 1,
+                "status": result.get("status"),
+                "config": result.get("config", {}),
+                "strategy_requirements": result.get("strategy_requirements", {}),
+                "strategy_coverage": result.get("strategy_coverage", []),
+                "strategy_readiness_summary": result.get("strategy_readiness_summary", {}),
+                "health_summary": result.get("health_summary", {}),
+                "freshness_summary": result.get("freshness_summary", {}),
+                "recommendations": result.get("recommendations", []),
+            },
+            data_dir=config.data_dir,
+        )
     if path == "/strategy-templates":
         return 200, {"schema_version": 1, "templates": list_strategy_templates()}
     if path == "/strategy-template":
@@ -226,14 +287,17 @@ def build_api_response(
             strategy=_single(params, "strategy") or None,
         )
     if path == "/runs":
-        return 200, {
-            "schema_version": 1,
-            "runs": list_saved_runs(
-                data_dir=config.data_dir,
-                limit=_int_param(params, "limit", 20, min_val=1, max_val=200),
-                strategy=_single(params, "strategy") or None,
-            ),
-        }
+        return 200, _redact_api_paths(
+            {
+                "schema_version": 1,
+                "runs": list_saved_runs(
+                    data_dir=config.data_dir,
+                    limit=_int_param(params, "limit", 20, min_val=1, max_val=200),
+                    strategy=_single(params, "strategy") or None,
+                ),
+            },
+            data_dir=config.data_dir,
+        )
     if path == "/report":
         run_ref = _single(params, "run")
         if not run_ref:
@@ -243,11 +307,18 @@ def build_api_response(
             run = load_screen_result(safe_run_path, data_dir=config.data_dir)
         except ValueError as exc:
             return 400, {"error": "invalid_run_id", "message": str(exc), "run": run_ref}
-        except FileNotFoundError as exc:
-            return 404, {"error": "run_not_found", "message": str(exc), "run": run_ref}
-        return 200, build_run_report_payload(
-            run,
-            max_picks=_int_param(params, "max_picks", 10, min_val=1, max_val=200),
+        except FileNotFoundError:
+            return 404, {
+                "error": "run_not_found",
+                "message": f"Saved run '{run_ref}' was not found.",
+                "run": run_ref,
+            }
+        return 200, _redact_api_paths(
+            build_run_report_payload(
+                run,
+                max_picks=_int_param(params, "max_picks", 10, min_val=1, max_val=200),
+            ),
+            data_dir=config.data_dir,
         )
     if path == "/doctor/data-sources":
         try:
@@ -264,12 +335,15 @@ def build_api_response(
             )
         except ValueError as exc:
             return 400, {"error": "invalid_request", "message": str(exc)}
-        return 200, result.to_dict()
+        return 200, _redact_api_paths(result.to_dict(), data_dir=config.data_dir)
     if path == "/doctor/radar":
         try:
-            return 200, doctor_radar_readiness(
-                config,
-                trade_date=_single(params, "trade_date") or None,
+            return 200, _redact_api_paths(
+                doctor_radar_readiness(
+                    config,
+                    trade_date=_single(params, "trade_date") or None,
+                ),
+                data_dir=config.data_dir,
             )
         except ValueError as exc:
             return 400, {"error": "invalid_request", "message": str(exc)}
@@ -339,7 +413,7 @@ def build_api_response(
         trade_date = _single(params, "trade_date") or None
         try:
             if path == "/market-stats":
-                days = max(1, min(250, _int_param(params, "days", 1)))
+                days = _int_param(params, "days", 1, min_val=1, max_val=250)
                 if days <= 1:
                     return 200, compute_market_regime(daily_pack, trade_date=trade_date).to_dict()
                 if trade_date is not None:
@@ -449,7 +523,7 @@ def build_api_response(
             detail_url = _safe_detail_url(_single(params, "detail_url") or default_detail, fallback=default_detail)
             # Read-only HTTP GET never spends paid LLM credits by default.
             ai_brief = "off"
-            ann_max = max(0, min(30, _int_param(params, "announcement_max_codes", 8)))
+            ann_max = _int_param(params, "announcement_max_codes", 8, min_val=0, max_val=30)
             strategy_runs = (
                 load_daily_report_runs(
                     config,
@@ -518,7 +592,7 @@ def _parse_accept_q(params: list[str]) -> float:
 
 
 def _prefers_html(accept_header: str, query: str) -> bool:
-    params = parse_qs(query, keep_blank_values=False)
+    params = parse_qs(str(query or "").lstrip("?"), keep_blank_values=False)
     if (params.get("format") or [""])[-1].strip().lower() == "json":
         return False
     best_html_q = 0.0
@@ -554,25 +628,400 @@ def _script_src_csp(html_content: str) -> str:
 _WORKBENCH_SCRIPT_CSP = _script_src_csp(render_workbench_html())
 
 
+def _is_loopback_host(host: str) -> bool:
+    cleaned = str(host or "").strip().lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    return cleaned in _LOOPBACK_HOSTS
+
+
+def _parse_allowed_hosts(extra_hosts: Iterable[str] | str | None = None) -> frozenset[str]:
+    """Return allowed HTTP Host / Origin hostnames (always includes loopback hosts)."""
+    hosts = set(_LOOPBACK_HOSTS)
+    raw = os.environ.get("ALPHASIFT_ALLOWED_HOSTS", "") if extra_hosts is None else extra_hosts
+    items = raw.split(",") if isinstance(raw, str) else list(raw)
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip().lower()
+        if cleaned.startswith("[") and cleaned.endswith("]"):
+            cleaned = cleaned[1:-1].strip()
+        if (
+            not cleaned
+            or "*" in cleaned
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+            or any(ch in cleaned for ch in ("@", "/", "\\", "?", "#"))
+        ):
+            continue
+        probe = f"[{cleaned}]" if ":" in cleaned else cleaned
+        try:
+            parsed = urlparse(f"http://{probe}")
+            hostname = (parsed.hostname or "").lower()
+            _ = parsed.port
+        except ValueError:
+            continue
+        if hostname and hostname == cleaned and parsed.path == "" and parsed.username is None:
+            hosts.add(hostname)
+    return frozenset(hosts)
+
+
+def _is_allowed_host_header(
+    host_header: str,
+    *,
+    allowed_hosts: frozenset[str] = _LOOPBACK_HOSTS,
+) -> bool:
+    """Strictly validate an HTTP Host header against the allowed hostnames."""
+    if not isinstance(host_header, str):
+        return False
+    text = host_header.strip()
+    if (
+        not text
+        or text.endswith(":")
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text)
+        or any(ch in text for ch in ("@", "/", "\\", "?", "#"))
+    ):
+        return False
+    try:
+        parsed = urlparse(f"http://{text}")
+        hostname = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is not None and (port < 1 or port > 65535):
+        return False
+    return (
+        bool(hostname)
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path == ""
+        and parsed.params == ""
+        and parsed.query == ""
+        and parsed.fragment == ""
+        and hostname in allowed_hosts
+    )
+
+
+def _is_allowed_local_origin(
+    origin: str,
+    *,
+    allowed_hosts: frozenset[str] = _LOOPBACK_HOSTS,
+) -> bool:
+    text = str(origin or "").strip()
+    if not text:
+        return True
+    try:
+        parsed = urlparse(text)
+        hostname = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is not None and (port < 1 or port > 65535):
+        return False
+    return (
+        parsed.scheme.lower() in {"http", "https"}
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path == ""
+        and parsed.params == ""
+        and parsed.query == ""
+        and parsed.fragment == ""
+        and hostname in allowed_hosts
+    )
+
+
+def _extract_request_token(headers: Any) -> str:
+    """Extract an optional bearer or X-AlphaSift-Token header value."""
+    auth_values = headers.get_all("Authorization") or []
+    if len(auth_values) == 1:
+        raw_auth = str(auth_values[0]).strip()
+        parts = raw_auth.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            token = parts[1].strip()
+            if token:
+                return token
+    token_values = headers.get_all("X-AlphaSift-Token") or []
+    if len(token_values) == 1:
+        token = str(token_values[0]).strip()
+        if token:
+            return token
+    return ""
+
+
+def _sanitize_local_path_value(value: Any, *, data_dir: Path) -> str:
+    """Convert local filesystem paths to safe relative-to-data_dir or basename strings."""
+    if value is None:
+        return ""
+    raw = str(value).strip()
+    if not raw:
+        return ""
+    try:
+        data_root = data_dir.resolve()
+        candidate = Path(raw).resolve()
+        if candidate.is_relative_to(data_root):
+            rel = candidate.relative_to(data_root).as_posix()
+            return rel if rel and rel != "." else data_root.name
+    except (OSError, ValueError):
+        pass
+    normalized = raw.replace("\\", "/").rstrip("/")
+    return normalized.rsplit("/", 1)[-1] if "/" in normalized else normalized
+
+
+def _redact_api_paths(payload: Any, *, data_dir: Path) -> Any:
+    """Recursively strip host-absolute filesystem paths from HTTP API JSON payloads."""
+    if isinstance(payload, dict):
+        out: dict[str, Any] = {}
+        for key, val in payload.items():
+            if key in _API_REDACTED_PATH_KEYS and isinstance(val, (str, Path)):
+                out[key] = _sanitize_local_path_value(val, data_dir=data_dir)
+            else:
+                out[key] = _redact_api_paths(val, data_dir=data_dir)
+        return out
+    if isinstance(payload, list):
+        return [_redact_api_paths(item, data_dir=data_dir) for item in payload]
+    return payload
+
+
+def build_screen_post_response(
+    config: Config,
+    raw_body: bytes,
+    *,
+    allow_screen: bool = True,
+) -> tuple[int, dict[str, Any]]:
+    """Validate and run an interactive loopback-only screen request for /api/screen."""
+    if not allow_screen:
+        return 403, {
+            "error": "screen_disabled",
+            "message": "Interactive screening is only enabled on loopback hosts (127.0.0.1 / localhost / ::1).",
+        }
+    if not isinstance(raw_body, (bytes, bytearray, str)):
+        return 400, {
+            "error": "invalid_json",
+            "message": "Request body must be a valid UTF-8 JSON object.",
+        }
+    body_bytes = raw_body.encode("utf-8") if isinstance(raw_body, str) else bytes(raw_body)
+    if len(body_bytes) > _MAX_POST_BODY_BYTES:
+        return 413, {
+            "error": "payload_too_large",
+            "message": "Request body exceeds 32 KiB limit.",
+        }
+    try:
+        decoded = body_bytes.decode("utf-8") if body_bytes else "{}"
+        body = json.loads(decoded or "{}")
+    except (UnicodeDecodeError, ValueError):
+        return 400, {
+            "error": "invalid_json",
+            "message": "Request body must be a valid UTF-8 JSON object.",
+        }
+    if not isinstance(body, dict):
+        return 400, {
+            "error": "invalid_json",
+            "message": "Request body must be a JSON object.",
+        }
+
+    raw_market = body.get("market")
+    if isinstance(raw_market, bool):
+        return 400, {"error": "invalid_market", "message": f"Unsupported market: {raw_market!r}", "market": str(raw_market)}
+    market_raw = safe_text(raw_market) or "cn"
+    try:
+        market_spec = get_market(market_raw)
+    except ValueError as exc:
+        return 400, {"error": "invalid_market", "message": str(exc), "market": market_raw}
+
+    raw_strategy = body.get("strategy")
+    if isinstance(raw_strategy, bool):
+        return 400, {"error": "missing_strategy", "message": "Field 'strategy' is required."}
+    strategy_name = safe_text(raw_strategy)
+    if not strategy_name:
+        return 400, {"error": "missing_strategy", "message": "Field 'strategy' is required."}
+    strat_info = _find_strategy(config, strategy_name)
+    if strat_info is None:
+        return 404, {
+            "error": "strategy_not_found",
+            "message": f"Strategy '{strategy_name}' not found.",
+            "strategy": strategy_name,
+        }
+
+    scope = [
+        item_txt.lower()
+        for item in (getattr(strat_info, "market_scope", None) or ["cn"])
+        if (item_txt := safe_text(item))
+    ] or ["cn"]
+    if market_spec.id not in scope:
+        return 400, {
+            "error": "market_not_supported",
+            "message": (
+                f"Strategy '{strategy_name}' does not support market '{market_spec.id}' "
+                f"(supported: {', '.join(scope)})."
+            ),
+        }
+
+    max_output = max(1, min(safe_int(body.get("max_output"), default=5), 20))
+    use_llm = safe_bool(body.get("use_llm")) is True
+    save_run = safe_bool(body.get("save_run")) is True
+    explain_filters = safe_bool(body.get("explain_filters")) is True
+    include_yaml = safe_bool(body.get("include_yaml")) is True
+    raw_ctx = body.get("llm_context")
+    llm_context = None if isinstance(raw_ctx, bool) else (safe_text(raw_ctx, max_len=500) or None)
+    raw_overrides = body.get("strategy_overrides")
+    if raw_overrides is not None and not isinstance(raw_overrides, dict):
+        return 400, {"error": "invalid_overrides", "message": "Field 'strategy_overrides' must be a JSON object."}
+    strategy_overrides = raw_overrides if raw_overrides else None
+    effective_yaml: str | None = None
+    if strategy_overrides is not None or include_yaml:
+        try:
+            all_strats = load_all_strategies(config.strategies_dir)
+            base_strat = all_strats[strategy_name]
+            eff_strat = apply_strategy_overrides(base_strat, strategy_overrides)
+            eff_strat.screening.max_output = max_output
+            effective_yaml = strategy_to_yaml(
+                eff_strat,
+                custom_name=f"{strategy_name}_custom" if strategy_overrides else strategy_name,
+            )
+        except (KeyError, ValueError) as exc:
+            return 400, {"error": "invalid_overrides", "message": str(exc)}
+
+    try:
+        result = screen(
+            strategy_name,
+            market=market_spec.id,
+            max_output=max_output,
+            use_llm=use_llm,
+            llm_context=llm_context,
+            explain_filters=explain_filters or (strategy_overrides is not None),
+            post_analyzers=["scorecard"],
+            config=config,
+            strategy_overrides=strategy_overrides,
+        )
+        if save_run:
+            save_screen_result(result, data_dir=config.data_dir)
+    except (ValueError, RuntimeError, PackError, OSError) as exc:
+        return 400, {"error": "screen_failed", "message": str(exc)}
+
+    wf_steps: list[dict[str, Any]] = []
+    for note in (result.degradation or []):
+        note_txt = str(note or "")
+        for prefix in ("Snapshot hard-filter waterfall: ", "Daily hard-filter waterfall: "):
+            if note_txt.startswith(prefix):
+                body_str = note_txt[len(prefix):]
+                for part in body_str.split("; "):
+                    m = re.match(r"^(\S+)\s+(\d+)->(\d+)\s+removed=(\d+)", part.strip())
+                    if m:
+                        wf_steps.append({
+                            "label": m.group(1),
+                            "before": int(m.group(2)),
+                            "after": int(m.group(3)),
+                            "removed": int(m.group(4)),
+                        })
+
+    resp_payload: dict[str, Any] = {
+        "schema_version": 1,
+        "saved": save_run,
+        "result": _redact_api_paths(asdict(result), data_dir=config.data_dir),
+    }
+    if wf_steps:
+        resp_payload["filter_waterfall"] = wf_steps
+    if effective_yaml is not None:
+        resp_payload["effective_yaml"] = effective_yaml
+    return 200, resp_payload
+
+
 def serve_api(
     config: Config,
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
+    open_browser: bool = False,
+    allow_screen: bool | None = None,
+    allowed_hosts: Iterable[str] | str | None = None,
+    api_token: str | None = None,
 ) -> None:
-    """Start the local read-only AlphaSift HTTP API."""
-    handler = _handler_for_config(config)
-    server = ThreadingHTTPServer((host, int(port)), handler)
+    """Start the local AlphaSift HTTP API and Workbench UI."""
+    clean_host = safe_text(host) or "127.0.0.1"
+    if isinstance(port, bool):
+        raise ValueError("port must be an integer between 0 and 65535")
+    eff_port = safe_int(port, default=-1)
+    if eff_port < 0 or eff_port > 65535:
+        raise ValueError(f"Invalid port: {port!r}")
+    eff_allow_screen = _is_loopback_host(clean_host) if allow_screen is None else (safe_bool(allow_screen) is True)
+    handler = _handler_for_config(
+        config,
+        allow_screen=eff_allow_screen,
+        allowed_hosts=allowed_hosts,
+        api_token=api_token,
+    )
+    server = ThreadingHTTPServer((clean_host, eff_port), handler)
+    display_host = (
+        "127.0.0.1"
+        if clean_host in {"0.0.0.0", ""}
+        else ("[::1]" if clean_host == "::1" else clean_host)
+    )
+    ui_url = f"http://{display_host}:{server.server_port}/ui"
+    timer: threading.Timer | None = None
     try:
-        print(f"AlphaSift API listening on http://{host}:{int(port)}")
+        print(f"AlphaSift Workbench UI listening on {ui_url}")
+        if open_browser:
+            timer = threading.Timer(0.35, webbrowser.open, args=(ui_url,))
+            timer.daemon = True
+            timer.start()
         server.serve_forever()
     finally:
+        if timer is not None:
+            timer.cancel()
         server.server_close()
 
 
-def _handler_for_config(config: Config):
+def _handler_for_config(
+    config: Config,
+    *,
+    allow_screen: bool = True,
+    allowed_hosts: Iterable[str] | str | None = None,
+    api_token: str | None = None,
+):
+    eff_allowed_hosts = _parse_allowed_hosts(allowed_hosts)
+    eff_api_token = (
+        os.environ.get("ALPHASIFT_API_TOKEN", "").strip()
+        if api_token is None
+        else str(api_token).strip()
+    )
+
     class AlphaSiftApiHandler(BaseHTTPRequestHandler):
         server_version = "AlphaSiftAPI/1"
+
+        def _validate_request_security(self, *, path: str, send_body: bool) -> bool:
+            host_headers = self.headers.get_all("Host") or []
+            if len(host_headers) != 1 or not _is_allowed_host_header(
+                host_headers[0], allowed_hosts=eff_allowed_hosts
+            ):
+                self._send_json(
+                    403,
+                    {"error": "forbidden_host", "message": "Request Host header is not allowed."},
+                    send_body=send_body,
+                )
+                return False
+            origin_headers = self.headers.get_all("Origin") or []
+            if len(origin_headers) > 1 or (
+                len(origin_headers) == 1
+                and not _is_allowed_local_origin(origin_headers[0], allowed_hosts=eff_allowed_hosts)
+            ):
+                self._send_json(
+                    403,
+                    {"error": "forbidden_origin", "message": "Cross-origin requests are not allowed."},
+                    send_body=send_body,
+                )
+                return False
+            if eff_api_token and path != "/health":
+                provided = _extract_request_token(self.headers)
+                if not provided or not hmac.compare_digest(
+                    provided.encode("utf-8"), eff_api_token.encode("utf-8")
+                ):
+                    self._send_json(
+                        401,
+                        {"error": "unauthorized", "message": "Missing or invalid API token."},
+                        extra_headers={"WWW-Authenticate": 'Bearer realm="AlphaSift"'},
+                        send_body=send_body,
+                    )
+                    return False
+            return True
 
         def do_GET(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler.
             self._serve_request(send_body=True)
@@ -580,8 +1029,48 @@ def _handler_for_config(config: Config):
         def do_HEAD(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler.
             self._serve_request(send_body=False)
 
+        def do_POST(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler.
+            parsed = urlparse(self.path)
+            if not self._validate_request_security(path=parsed.path, send_body=True):
+                return
+            if parsed.path != "/api/screen":
+                self._send_json(404, {"error": "not_found", "path": parsed.path})
+                return
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is not None:
+                len_text = raw_len.strip()
+                if "_" in len_text or not len_text:
+                    self._send_json(400, {"error": "invalid_request", "message": "Invalid Content-Length header."})
+                    return
+                try:
+                    content_len = int(len_text)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_request", "message": "Invalid Content-Length header."})
+                    return
+                if content_len < 0:
+                    self._send_json(400, {"error": "invalid_request", "message": "Negative Content-Length header."})
+                    return
+                if content_len > _MAX_POST_BODY_BYTES:
+                    self._send_json(413, {"error": "payload_too_large", "message": "Request body exceeds 32 KiB limit."})
+                    return
+                raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
+            else:
+                raw_body = b"{}"
+            try:
+                status, payload = build_screen_post_response(
+                    config, raw_body, allow_screen=allow_screen
+                )
+                self._send_json(status, payload)
+            except Exception:  # noqa: BLE001 - avoid leaking tracebacks in HTTP responses.
+                self._send_json(
+                    500,
+                    {"error": "internal_error", "message": "Internal server error"},
+                )
+
         def _serve_request(self, *, send_body: bool) -> None:
             parsed = urlparse(self.path)
+            if not self._validate_request_security(path=parsed.path, send_body=send_body):
+                return
             vary_accept = parsed.path == "/"
             try:
                 if parsed.path in {"/ui", "/daily-report.html"} or (
@@ -623,8 +1112,7 @@ def _handler_for_config(config: Config):
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            if vary_accept:
-                self.send_header("Vary", "Accept")
+            self.send_header("Vary", "Accept, Origin" if vary_accept else "Origin")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -645,15 +1133,18 @@ def _handler_for_config(config: Config):
             payload: dict[str, Any],
             *,
             vary_accept: bool = False,
+            extra_headers: dict[str, str] | None = None,
             send_body: bool = True,
         ) -> None:
             body = dumps_strict_json(payload, indent=2).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            if vary_accept:
-                self.send_header("Vary", "Accept")
+            self.send_header("Vary", "Accept, Origin" if vary_accept else "Origin")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if extra_headers:
+                for hdr_k, hdr_v in extra_headers.items():
+                    self.send_header(hdr_k, hdr_v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if send_body:
@@ -695,6 +1186,10 @@ def _index_payload() -> dict[str, Any]:
             "/daily-report",
             "/daily-report.html",
             "/markets-digest",
+            "/diagnose",
+        ],
+        "post_endpoints": [
+            "/api/screen",
         ],
     }
 
@@ -781,7 +1276,8 @@ def _int_param(
     max_val: int | None = None,
 ) -> int:
     try:
-        val = int(_single(params, key) or default)
+        raw = _single(params, key)
+        val = int(raw) if raw else default
     except ValueError:
         val = default
     if min_val is not None:

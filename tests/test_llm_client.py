@@ -14,8 +14,6 @@ from alphasift.ranker import _call_llm, rank_candidates_with_metadata
 def isolated_llm_env(monkeypatch):
     prefixes = (
         "LLM_",
-        "LITELLM_",
-        "AGENT_LITELLM_",
         "OPENAI_",
         "GEMINI_",
         "DEEPSEEK_",
@@ -62,10 +60,10 @@ def isolated_llm_env(monkeypatch):
             [("http://ollama:11434/v1", "qwen:8b", "")],
         ),
         (
-            {"AGENT_LITELLM_MODEL": "ollama/qwen:8b", "OLLAMA_API_BASE": "http://ollama:11434/v1/"},
+            {"LLM_MODEL": "ollama/qwen:8b", "OLLAMA_API_BASE": "http://ollama:11434/v1/"},
             [("http://ollama:11434/v1", "qwen:8b", "")],
         ),
-        ({"AGENT_LITELLM_MODEL": "ollama/qwen:8b"}, [("http://localhost:11434/v1", "qwen:8b", "")]),
+        ({"LLM_MODEL": "ollama/qwen:8b"}, [("http://localhost:11434/v1", "qwen:8b", "")]),
         (
             {"AIHUBMIX_KEY": "test-key", "OPENAI_API_KEY": "unused"},
             [("https://aihubmix.com/v1", "gpt-4o-mini", "test-key")],
@@ -79,7 +77,6 @@ def isolated_llm_env(monkeypatch):
                 "LLM_API_KEY": "legacy-key",
                 "LLM_MODEL": "vendor/model",
                 "LLM_BASE_URL": "https://example.test/v1",
-                "AGENT_LITELLM_MODEL": "openai/unused",
                 "OPENAI_API_KEY": "unused",
                 "OPENAI_BASE_URL": "unused",
             },
@@ -87,9 +84,7 @@ def isolated_llm_env(monkeypatch):
         ),
         (
             {
-                "LITELLM_MODEL": "openai/vendor/model",
-                "LLM_MODEL": "unused",
-                "AGENT_LITELLM_MODEL": "unused",
+                "LLM_MODEL": "openai/vendor/model",
                 "OPENAI_API_KEY": "test-key",
                 "OPENAI_BASE_URL": "https://example.test/v1",
             },
@@ -97,7 +92,7 @@ def isolated_llm_env(monkeypatch):
         ),
         (
             {
-                "LITELLM_MODEL": "gemini/custom",
+                "LLM_MODEL": "gemini/custom",
                 "LLM_API_KEY": "override",
                 "GEMINI_API_KEYS": "override,unused",
                 "OPENAI_BASE_URL": "https://example.test/v1",
@@ -153,7 +148,7 @@ def test_compatibility_env_resolves_attempts(monkeypatch, env, expected):
     ],
 )
 def test_provider_prefix_resolves_gateway(monkeypatch, model, key_name, base_url, name):
-    monkeypatch.setenv("AGENT_LITELLM_MODEL", model)
+    monkeypatch.setenv("LLM_MODEL", model)
     monkeypatch.setenv(key_name, "test-key")
 
     config = Config.from_env()
@@ -174,7 +169,7 @@ def _attempts(config: Config) -> list[LLMAttempt]:
 
 def test_channel_keys_and_models_are_tried_before_direct_fallbacks(monkeypatch):
     env = {
-        "LITELLM_MODEL": "openai/first",
+        "LLM_MODEL": "openai/first",
         "LLM_API_KEY": "direct-key",
         "LLM_BASE_URL": "https://direct.test/v1",
         "LLM_CHANNELS": "disabled,primary,backup",
@@ -189,7 +184,7 @@ def test_channel_keys_and_models_are_tried_before_direct_fallbacks(monkeypatch):
         "LLM_BACKUP_API_KEY": "backup-key",
         "LLM_BACKUP_MODELS": "anthropic/claude-model",
         "DEEPSEEK_API_KEY": "deepseek-key",
-        "LITELLM_FALLBACK_MODELS": "openai/second,deepseek/third,openai/first,deepseek/third",
+        "LLM_FALLBACK_MODELS": "openai/second,deepseek/third,openai/first,deepseek/third",
     }
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -237,7 +232,6 @@ def test_channel_keys_and_models_are_tried_before_direct_fallbacks(monkeypatch):
 @pytest.mark.parametrize(
     ("env", "message"),
     [
-        ({"LITELLM_CONFIG": "/private-key-in-path.yaml"}, "Unset LITELLM_CONFIG"),
         ({"LLM_CHANNELS": "primary", "LLM_PRIMARY_PROTOCOL": "anthropic"}, "LLM_<NAME>_PROTOCOL=openai"),
     ],
 )
@@ -257,16 +251,11 @@ def test_unsupported_config_degrades_with_migration_message(monkeypatch, env, me
         config.llm_model,
         config.llm_base_url,
         channels=config.llm_channels,
-        config_path=str(config.llm_config_path or ""),
     )
 
     assert result.picks == picks
     assert not result.ranked
     assert message in result.errors[0]
-    if config.llm_config_path:
-        assert "LLM_CHANNELS=primary,backup" in result.errors[0]
-        assert "LLM_PRIMARY_MODELS=<model>" in result.errors[0]
-        assert str(config.llm_config_path) not in result.errors[0]
     post.assert_not_called()
 
 
@@ -408,7 +397,7 @@ def test_round9_key_origin_isolation_empty_content_fallback_and_userinfo_block(m
     monkeypatch.setenv("LLM_PRIMARY_MODELS", "deepseek-chat")
     monkeypatch.setenv("LLM_PRIMARY_BASE_URL", "https://api.deepseek.com")
     monkeypatch.setenv("LLM_PRIMARY_API_KEY", "ds-k")
-    monkeypatch.setenv("LITELLM_FALLBACK_MODELS", "")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "")
     monkeypatch.setenv("GEMINI_MODEL", "")
     cfg_empty = Config.from_env()
     assert cfg_empty.llm_channels[0]["protocol"] == "openai"
@@ -449,7 +438,7 @@ def test_foreign_gateway_guard_and_structured_validator_fallback(monkeypatch):
     monkeypatch.setenv("OPENAI_BASE_URL", "https://api.deepseek.com/v1")
     monkeypatch.setenv("OPENAI_API_KEY", "ds-key")
     monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
-    monkeypatch.setenv("LITELLM_FALLBACK_MODELS", "gemini/gemini-2.5-flash,openai/gpt-4o")
+    monkeypatch.setenv("LLM_FALLBACK_MODELS", "gemini/gemini-2.5-flash,openai/gpt-4o")
 
     cfg = Config.from_env()
     attempts = _attempts(cfg)
@@ -514,3 +503,132 @@ def test_reasoning_effort_only_sent_to_thinking_models(monkeypatch):
     assert seen_payloads[0]["max_tokens"] == 2048
     assert "reasoning_effort" not in seen_payloads[1]
     assert seen_payloads[1]["max_tokens"] == 2048
+
+
+def test_complete_and_build_attempts_guard_bad_scalars_and_blank_entries(monkeypatch):
+    from alphasift.llm_client import split_model
+
+    assert split_model(" gemini/gemini-2.5-flash ") == ("gemini", "gemini-2.5-flash")
+    assert split_model(None) == ("openai", "")  # type: ignore[arg-type]
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key")
+    attempts = build_attempts(
+        " deepseek/deepseek-chat ",
+        api_key="",
+        base_url="",
+        channels=[
+            "invalid-channel",  # type: ignore[list-item]
+            {"protocol": "deepseek", "models": [None, "", "  deepseek-reasoner  "], "api_keys": ["", "chan-key"]},
+        ],
+        fallback_models=[None, "", "   "],  # type: ignore[list-item]
+    )
+    assert attempts == [
+        LLMAttempt("https://api.deepseek.com", "deepseek-chat", "ds-key"),
+        LLMAttempt("https://api.deepseek.com", "deepseek-reasoner", "chan-key"),
+    ]
+
+    captured: list[tuple[dict, float]] = []
+
+    def ok_post(url: str, *, headers: dict, json: dict, timeout: float, allow_redirects: bool):
+        captured.append((json, timeout))
+        r = requests.Response()
+        r.status_code = 200
+        r._content = b'{"choices": [{"message": {"content": "ok"}}]}'
+        return r
+
+    monkeypatch.setattr("alphasift.llm_client.requests.post", ok_post)
+    out = complete(
+        LLMAttempt("https://api.deepseek.com", "deepseek-chat", "ds-key"),
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=float("nan"),
+        max_tokens=True,  # type: ignore[arg-type]
+        timeout=-5.0,
+    )
+    assert out == "ok"
+    sent_json, sent_timeout = captured[0]
+    assert sent_json["temperature"] == 0.2
+    assert "max_tokens" not in sent_json
+    assert sent_timeout == 60.0
+
+    # Clamps finite out-of-range temperature cleanly and rejects float("inf") max_tokens
+    complete(
+        LLMAttempt("https://api.deepseek.com", "deepseek-chat", "ds-key"),
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=9.5,
+        max_tokens=float("inf"),  # type: ignore[arg-type]
+        timeout=True,  # type: ignore[arg-type]
+    )
+    sent_json_2, sent_timeout_2 = captured[1]
+    assert sent_json_2["temperature"] == 2.0
+    assert "max_tokens" not in sent_json_2
+    assert sent_timeout_2 == 60.0
+
+
+def test_llm_client_normalizes_chat_completions_suffix_unknown_provider_and_detail_errors(monkeypatch):
+    from alphasift.llm_client import _provider_reason, gateway_api_keys, gateway_base_url
+
+    assert gateway_api_keys("unknown_provider") == []
+    assert gateway_base_url("unknown_provider") == "https://api.openai.com/v1"
+
+    # Whitespace-only base_url/api_key must not create spurious keyless cloud attempts
+    ws_attempts = build_attempts(
+        "deepseek/deepseek-chat",
+        api_key="   ",
+        base_url="   ",
+        channels=[],
+        fallback_models=[],
+    )
+    assert ws_attempts == []
+
+    # Trailing /chat/completions in user-supplied base_url is stripped before posting
+    seen_urls: list[str] = []
+    seen_payloads: list[dict] = []
+
+    def ok_post(url: str, *, headers: dict, json: dict, timeout: float, allow_redirects: bool):
+        seen_urls.append(url)
+        seen_payloads.append(json)
+        r = requests.Response()
+        r.status_code = 200
+        r._content = b'{"choices": [{"message": {"content": "clean"}}]}'
+        return r
+
+    monkeypatch.setattr("alphasift.llm_client.requests.post", ok_post)
+    out = complete(
+        LLMAttempt("https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen2.5-72B-Instruct", "sk-sf"),
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.2,
+        reasoning_effort=True,  # type: ignore[arg-type]
+    )
+    assert out == "clean"
+    assert seen_urls == ["https://api.siliconflow.cn/v1/chat/completions"]
+    assert "reasoning_effort" not in seen_payloads[0]
+
+    # Surfaces detail/msg error payloads cleanly with secret redaction
+    detail_resp = requests.Response()
+    detail_resp.status_code = 422
+    detail_resp._content = b'{"detail": "Invalid model for sk-secret123456789"}'
+    reason = _provider_reason(detail_resp, "sk-secret123456789")
+    assert "sk-secret123456789" not in reason
+    assert reason == "Invalid model for ***"
+
+
+def test_llm_client_guards_malformed_ipv6_urls_and_non_dict_channels():
+    from alphasift.llm_client import (
+        LLMAttempt,
+        LLMClientError,
+        _is_foreign_gateway_url,
+        complete,
+        configuration_error,
+    )
+
+    assert _is_foreign_gateway_url("http://[bad", "openai") is False
+    assert configuration_error(None) == ""  # type: ignore[arg-type]
+    assert configuration_error(["bad", {"protocol": " OPENAI "}]) == ""  # type: ignore[list-item]
+
+    for bad_url in ("http://[bad", "https://example.test/v1\n", "https://example.test/bad path", True):
+        with pytest.raises(LLMClientError, match="Invalid LLM endpoint URL"):
+            complete(
+                LLMAttempt(bad_url, "m", "k"),  # type: ignore[arg-type]
+                messages=[{"role": "user", "content": "hi"}],
+                temperature=0.2,
+            )

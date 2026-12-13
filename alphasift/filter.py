@@ -5,10 +5,12 @@ import logging
 import math
 from dataclasses import replace
 
+import numpy as np
 import pandas as pd
 
-from alphasift.jsonutil import finite_float
+from alphasift.jsonutil import finite_float, safe_int
 from alphasift.models import HardFilterConfig
+from alphasift.normalize import safe_bool, safe_text
 
 logger = logging.getLogger(__name__)
 _DAILY_FILTER_DEFAULTS = {
@@ -70,13 +72,13 @@ def apply_hard_filters(df: pd.DataFrame, filters: HardFilterConfig) -> pd.DataFr
 
     mask = pd.Series(True, index=result.index)
 
-    if filters.exclude_st:
+    if safe_bool(filters.exclude_st) is True:
         name_col = _find_col(result, ["name", "股票名称", "名称"]) if mask.any() else None
         if not name_col:
             raise SnapshotFieldMissingError(
                 "Missing required snapshot column for exclude_st filter: name"
             )
-        mask &= _not_st_mask(result[name_col])
+        mask &= _not_st_mask(_col_series(result, name_col))
 
     # Numeric filters — each is optional
     mask = _filter_min(result, mask, ["amount", "成交额"], filters.amount_min)
@@ -129,7 +131,8 @@ def hard_filter_rejection_summary(
     limit: int = 8,
 ) -> list[str]:
     """Return compact sequential hard-filter rejection counts."""
-    if df.empty or limit <= 0:
+    effective_limit = safe_int(limit, default=8)
+    if df.empty or effective_limit <= 0:
         return []
 
     mask = pd.Series(True, index=df.index)
@@ -140,17 +143,17 @@ def hard_filter_rejection_summary(
         before = int(mask.sum())
         after = int(next_mask.sum())
         removed = before - after
-        if removed > 0 and len(diagnostics) < limit:
+        if removed > 0 and len(diagnostics) < effective_limit:
             diagnostics.append(f"{label} removed {removed} ({before}->{after})")
         mask = next_mask
 
-    if filters.exclude_st:
+    if safe_bool(filters.exclude_st) is True:
         name_col = _find_col(df, ["name", "股票名称", "名称"]) if mask.any() else None
         if not name_col:
             raise SnapshotFieldMissingError(
                 "Missing required snapshot column for exclude_st filter: name"
             )
-        record("exclude_st", mask & _not_st_mask(df[name_col]))
+        record("exclude_st", mask & _not_st_mask(_col_series(df, name_col)))
 
     def record_min(label: str, columns: list[str], value: float | None) -> None:
         if value is not None:
@@ -208,12 +211,19 @@ def hard_filter_rejection_summary(
     return diagnostics
 
 
+def _col_series(df: pd.DataFrame, col: str) -> pd.Series:
+    series = df[col]
+    return series.iloc[:, 0] if isinstance(series, pd.DataFrame) else series
+
+
 def _finite_numeric_series(raw: pd.Series) -> pd.Series | None:
     """Coerce non-boolean values to finite float64, scrubbing bool and +/-Inf to NaN."""
+    if isinstance(raw, pd.DataFrame):
+        raw = raw.iloc[:, 0]
     if pd.api.types.is_bool_dtype(raw):
         return None
     if raw.dtype == object:
-        non_bool = ~raw.map(lambda v: isinstance(v, bool))
+        non_bool = ~raw.map(lambda v: isinstance(v, (bool, np.bool_)))
         cleaned = raw.where(non_bool)
     else:
         cleaned = raw
@@ -229,7 +239,7 @@ def _step_quantiles(
     col = _find_col(df, list(value_columns or []))
     if not col or not active_mask.any():
         return None
-    nums = _finite_numeric_series(df.loc[active_mask, col])
+    nums = _finite_numeric_series(_col_series(df.loc[active_mask], col))
     if nums is None:
         return None
     nums = nums.dropna()
@@ -252,6 +262,7 @@ def hard_filter_waterfall(
     include_quantiles: bool = False,
 ) -> list[dict[str, object]]:
     """Return sequential hard-filter counts plus optional quantile diagnostics and rejected row samples."""
+    effective_sample_limit = max(0, safe_int(sample_limit, default=3))
     if df.empty:
         return []
 
@@ -287,11 +298,11 @@ def hard_filter_waterfall(
             step["threshold"] = safe_thresh
         if quantiles is not None:
             step["quantiles"] = quantiles
-        if removed > 0 and sample_limit > 0:
+        if removed > 0 and effective_sample_limit > 0:
             step["samples"] = _rejection_samples(
                 df.loc[mask & ~next_mask],
                 value_columns=value_columns or [],
-                limit=sample_limit,
+                limit=effective_sample_limit,
             )
         suggestion = _waterfall_suggestion(label, before, after, removed)
         if include_quantiles and before > 0 and (removed / before >= 0.90 or after == 0) and quantiles is not None and safe_thresh is not None:
@@ -305,13 +316,13 @@ def hard_filter_waterfall(
         steps.append(step)
         mask = next_mask
 
-    if filters.exclude_st:
+    if safe_bool(filters.exclude_st) is True:
         name_col = _find_col(df, ["name", "股票名称", "名称"]) if mask.any() else None
         if not name_col:
             raise SnapshotFieldMissingError(
                 "Missing required snapshot column for exclude_st filter: name"
             )
-        record("exclude_st", mask & _not_st_mask(df[name_col]), [name_col])
+        record("exclude_st", mask & _not_st_mask(_col_series(df, name_col)), [name_col])
 
     def record_min(label: str, columns: list[str], value: float | None) -> None:
         if value is not None:
@@ -429,7 +440,7 @@ def _filter_bound(
             f"configured value={value}"
         )
     thresh = finite_float(value)
-    series = _finite_numeric_series(df[col])
+    series = _finite_numeric_series(_col_series(df, col))
     if thresh is None or series is None:
         return mask & False
     cmp = series.ge(thresh) if is_min else series.le(thresh)
@@ -460,7 +471,7 @@ def _filter_bool_true(
     col_name: str,
     enabled: bool,
 ) -> pd.Series:
-    if not enabled:
+    if safe_bool(enabled) is not True:
         return mask
     if not mask.any():
         return mask
@@ -468,16 +479,21 @@ def _filter_bool_true(
         raise SnapshotFieldMissingError(
             f"Missing required daily feature column for bool filter: {col_name}"
         )
-    return mask & (df[col_name] == True)  # noqa: E712
+    raw = _col_series(df, col_name)
+    if pd.api.types.is_bool_dtype(raw):
+        truth = raw.fillna(False).astype(bool)
+    else:
+        truth = raw.map(lambda v: isinstance(v, (bool, np.bool_)) and bool(v)).astype(bool)
+    return mask & truth
 
 
 def _filter_in(
     df: pd.DataFrame,
     mask: pd.Series,
     col_name: str,
-    allowed: list[str] | None,
+    allowed: list[str] | str | None,
 ) -> pd.Series:
-    if not allowed:
+    if not allowed or isinstance(allowed, bool):
         return mask
     if not mask.any():
         return mask
@@ -485,9 +501,17 @@ def _filter_in(
         raise SnapshotFieldMissingError(
             f"Missing required daily feature column for whitelist filter: {col_name}"
         )
-    allowed_set = {str(item) for item in allowed}
-    return mask & df[col_name].astype(str).isin(allowed_set)
-
+    if isinstance(allowed, str):
+        raw_items: list[object] = [allowed]
+    elif isinstance(allowed, (list, tuple, set)):
+        raw_items = list(allowed)
+    else:
+        raw_items = []
+    allowed_set = {cleaned for item in raw_items if (cleaned := safe_text(item))}
+    if not allowed_set:
+        return mask & False
+    values = _col_series(df, col_name).astype("string").fillna("").str.strip()
+    return mask & values.isin(allowed_set).fillna(False).astype(bool)
 
 
 def _rejection_samples(
@@ -503,14 +527,27 @@ def _rejection_samples(
     for _, row in df.head(limit).iterrows():
         item: dict[str, object] = {}
         if code_col:
-            item["code"] = str(row.get(code_col, ""))
+            raw_code = row.get(code_col, "")
+            if isinstance(raw_code, pd.Series):
+                raw_code = raw_code.iloc[0] if not raw_code.empty else ""
+            item["code"] = safe_text(raw_code)
         if name_col:
-            item["name"] = str(row.get(name_col, ""))
+            raw_name = row.get(name_col, "")
+            if isinstance(raw_name, pd.Series):
+                raw_name = raw_name.iloc[0] if not raw_name.empty else ""
+            item["name"] = safe_text(raw_name)
         if value_col:
             value = row.get(value_col)
+            if isinstance(value, pd.Series):
+                value = value.iloc[0] if not value.empty else None
             if hasattr(value, "item") and callable(getattr(value, "item")):
-                value = value.item()
-            if pd.isna(value):
+                try:
+                    value = value.item()
+                except ValueError:
+                    pass
+            if isinstance(value, (list, tuple, dict, set, np.ndarray, pd.Series)):
+                item["value"] = str(value)
+            elif pd.isna(value):
                 item["value"] = None
             elif isinstance(value, (int, float)) and not isinstance(value, bool):
                 item["value"] = value if math.isfinite(float(value)) else None

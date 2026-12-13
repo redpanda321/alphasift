@@ -309,3 +309,64 @@ def test_empty_pack_masks_and_nonfinite_regime_inputs_are_safe() -> None:
     snap.seal_rate_pct = float("nan")
     encoded = json.dumps(snap.to_dict(), allow_nan=False)
     assert '"seal_rate_pct": null' in encoded
+
+
+def test_market_regime_guards_string_is_st_bool_indices_and_amount_overflow() -> None:
+    assert cn_price_limit_pct("000001", is_st="false", name=float("nan")) == 0.10
+    assert cn_price_limit_pct("000001", is_st="true") == 0.05
+
+    dates = ["2026-11-18"]
+    codes = ["000001", "000002", "000003"]
+    meta_rows = [
+        {"code": "000001", "name": float("nan"), "is_st": "false", "list_date": "2015-01-01"},
+        {"code": "000002", "name": "平安银行", "is_st": "0", "list_date": "2015-01-01"},
+        {"code": "000003", "name": "普通股", "is_st": "true", "list_date": "2015-01-01"},
+    ]
+    pack = _make_pack(dates, codes, meta_rows=meta_rows)
+    for j in range(3):
+        _set_bar(pack, 0, j, o=10.0, h=10.2, lo=9.9, c=10.1, pc=10.0)
+    pack.matrices["amount"] = pack.matrices["amount"].astype(np.float64)
+    pack.matrices["amount"][0, :] = 1e308
+
+    masks = compute_limit_masks(pack)
+    assert masks["is_st"].tolist() == [False, False, True]
+    assert masks["limit_pct"].tolist() == [0.10, 0.10, 0.05]
+
+    with pytest.raises(TypeError):
+        compute_limit_masks(pack, end_index=True)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        compute_market_regime(pack, as_of_index=False)  # type: ignore[arg-type]
+
+    snap = compute_market_regime(pack)
+    assert snap.total_amount_yi is None
+    encoded = json.dumps(snap.to_dict(), allow_nan=False)
+    assert '"total_amount_yi": null' in encoded
+
+
+def test_market_regime_nonscalar_dates_ladder_keys_and_float_indices() -> None:
+    meta_rows = [
+        {"code": "000001", "name": "平安银行", "is_st": False, "list_date": ["2015-01-01"]},
+    ]
+    pack = _make_pack(["2026-11-18"], ["000001"], meta_rows=meta_rows)
+    _set_bar(pack, 0, 0, o=10.0, h=10.2, lo=9.9, c=10.1, pc=10.0)
+    pack.matrices["volume"] = pack.matrices["volume"].astype(np.float64)
+    pack.matrices["volume"][0, 0] = 1e308
+    pack.matrices["amount"] = pack.matrices["amount"].astype(np.float64)
+    pack.matrices["amount"][0, 0] = np.nan
+
+    snap = compute_market_regime(pack, as_of_index=np.int64(-1))
+    assert snap.trade_date == "2026-11-18"
+    assert snap.total_amount_yi is None
+
+    with pytest.raises(ValueError, match="not found"):
+        compute_market_regime(pack, trade_date=["2026-11-18"])  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="as_of_index"):
+        compute_market_regime(pack, as_of_index=0.5)  # type: ignore[arg-type]
+
+    snap.consecutive_board_ladder = {True: 1, 2: "3", None: 4}  # type: ignore[dict-item]
+    dumped = snap.to_dict()
+    assert dumped["consecutive_board_ladder"] == {"2": 3}
+
+    snap.consecutive_board_ladder = None  # type: ignore[assignment]
+    assert snap.to_dict()["consecutive_board_ladder"] == {}
+

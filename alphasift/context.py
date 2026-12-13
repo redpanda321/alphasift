@@ -3,19 +3,31 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from alphasift.jsonutil import finite_float, safe_int
-from alphasift.normalize import normalize_code
+from alphasift.normalize import normalize_code, safe_text
 
 
-def _finite_series(series: pd.Series) -> pd.Series:
+def _dedupe_columns(df: pd.DataFrame) -> pd.DataFrame:
+    if df.columns.has_duplicates:
+        return df.loc[:, ~df.columns.duplicated(keep="first")].copy()
+    return df
+
+
+def _finite_series(series: pd.Series | pd.DataFrame) -> pd.Series:
+    if isinstance(series, pd.DataFrame):
+        series = series.iloc[:, 0]
+    if pd.api.types.is_bool_dtype(series):
+        return pd.Series(dtype="float64")
     if series.dtype == object:
-        series = series.where(~series.map(lambda v: isinstance(v, bool)))
+        series = series.where(~series.map(lambda v: isinstance(v, (bool, np.bool_))))
     return (
         pd.to_numeric(series, errors="coerce")
         .replace([float("inf"), float("-inf")], float("nan"))
@@ -51,6 +63,33 @@ _CANDIDATE_CONTEXT_COLUMNS = {
 }
 
 
+def _source_status(raw: object) -> str:
+    if not isinstance(raw, dict):
+        return ""
+    # Only render the collector's fixed vocabulary, never provider errors.
+    labels = {"empty": "无结果", "error": "异常", "cooldown": "冷却", "fallback": "备用"}
+    return "、".join(
+        _CANDIDATE_CONTEXT_COLUMNS[key] + labels[state]
+        for key in ("announcement", "news", "fund_flow", "quote")
+        if isinstance((state := raw.get(key)), str) and state in labels
+    )
+
+
+def _evidence_label(key: str) -> str:
+    return "来源状态" if key == "source_status" else _CANDIDATE_CONTEXT_COLUMNS[key]
+
+
+@dataclass(frozen=True)
+class _CandidateEvidence:
+    code: str
+    name: str
+    fields: dict[str, str]
+
+    def full_line(self) -> str:
+        text = "；".join(f"{_evidence_label(key)}:{value}" for key, value in self.fields.items())
+        return f"- {self.code} {self.name}: {text}"
+
+
 @dataclass(frozen=True)
 class _ContextSection:
     text: str
@@ -59,6 +98,8 @@ class _ContextSection:
     min_chars: int
     weight: int
     line_aware: bool = False
+    evidence: tuple[_CandidateEvidence, ...] = ()
+    pool_size: int = 0
 
 
 def build_llm_context(
@@ -75,9 +116,10 @@ def build_llm_context(
 ) -> str:
     """Build bounded context text for the LLM soft ranker."""
     sections: list[_ContextSection] = []
-    if base_context.strip():
+    cleaned_base = safe_text(base_context)
+    if cleaned_base:
         sections.append(_section(
-            "【人工上下文】\n" + base_context.strip(),
+            "【人工上下文】\n" + cleaned_base,
             kind="market_context",
             priority=5,
             min_chars=80,
@@ -85,7 +127,7 @@ def build_llm_context(
             line_aware=True,
         ))
 
-    file_context = _read_context_files(context_files or [])
+    file_context = _read_context_files(_normalize_paths(context_files))
     if file_context:
         sections.append(_section(
             "【上下文文件】\n" + file_context,
@@ -118,33 +160,15 @@ def build_llm_context(
             line_aware=True,
         ))
 
-    candidate_external_context = _read_candidate_context_files(
-        candidate_context_files or [],
-        candidate_df,
-    )
-    if candidate_external_context:
-        sections.append(_section(
-            "【候选外部线索】\n" + candidate_external_context,
-            kind="candidate_external_context",
-            priority=1,
-            min_chars=320,
-            weight=4,
-            line_aware=True,
-        ))
-
-    collected_candidate_context = _format_candidate_context_rows(
-        candidate_context_rows or [],
-        candidate_df,
-    )
-    if collected_candidate_context:
-        sections.append(_section(
-            "【候选抓取线索】\n" + collected_candidate_context,
-            kind="candidate_collected_context",
-            priority=1,
-            min_chars=360,
-            weight=4,
-            line_aware=True,
-        ))
+    paths = _normalize_paths(candidate_context_files)
+    if paths:
+        external = _candidate_section(candidate_df, _file_rows(paths), collected=False)
+        if external:
+            sections.append(external)
+    if isinstance(candidate_context_rows, (list, tuple)) and candidate_context_rows:
+        collected = _candidate_section(candidate_df, candidate_context_rows, collected=True)
+        if collected:
+            sections.append(collected)
 
     snapshot_context = summarize_snapshot_context(snapshot_df, title="全市场快照")
     if snapshot_context:
@@ -186,6 +210,9 @@ def summarize_snapshot_context(df: pd.DataFrame | None, *, title: str) -> str:
     """Summarize breadth, activity and extremes from a snapshot DataFrame."""
     if df is None or df.empty:
         return ""
+    df = _dedupe_columns(df)
+    if not df.index.is_unique:
+        df = df.reset_index(drop=True)
 
     lines = [f"【{title}】", f"样本数: {len(df)}"]
     if "change_pct" in df.columns:
@@ -217,6 +244,9 @@ def summarize_candidate_profile(df: pd.DataFrame | None) -> str:
     """Summarize factor conflicts and leadership inside the candidate pool."""
     if df is None or df.empty:
         return ""
+    df = _dedupe_columns(df)
+    if not df.index.is_unique:
+        df = df.reset_index(drop=True)
 
     lines = ["【候选池结构】"]
     factor_cols = {
@@ -245,9 +275,13 @@ def summarize_candidate_profile(df: pd.DataFrame | None) -> str:
             series = _finite_series(df[col])
             if series.empty or not columns:
                 continue
-            idx = series.idxmax()
-            row = df.loc[idx]
-            leaders.append(f"{label}:{row.get('code', '')}{row.get('name', '')}({series.loc[idx]:.1f})")
+            pos = int(series.argmax())
+            idx = series.index[pos]
+            val = float(series.iloc[pos])
+            row = _first_row_at(df, idx)
+            code = _safe_context_value(row.get("code"), max_len=24)
+            name = _safe_context_value(row.get("name"), max_len=40)
+            leaders.append(f"{label}:{code}{name}({val:.1f})")
         if leaders:
             lines.append("因子领先: " + "，".join(leaders[:8]))
 
@@ -274,27 +308,25 @@ def summarize_candidate_profile(df: pd.DataFrame | None) -> str:
 
 def summarize_candidate_identity(df: pd.DataFrame | None, *, limit: int = 30) -> str:
     """Summarize top candidate identities and key ranking fields."""
-    if df is None or df.empty or "code" not in df.columns:
+    if df is None or df.empty or not ({"code", "代码"} & set(df.columns)):
         return ""
 
+    df = _dedupe_columns(df)
     limit_n = max(safe_int(limit, default=30), 1)
     lines = ["【候选身份】"]
     for _, row in df.head(limit_n).iterrows():
         code = _normalize_code(row.get("code", row.get("代码", "")))
         if not code:
             continue
-        name = _safe_context_value(
-            row.get("name") or row.get("名称") or row.get("股票名称"),
-            max_len=40,
-        )
+        name = _first_clean_value(row, "name", "名称", "股票名称", max_len=40)
         fields = []
         score = _safe_context_value(row.get("screen_score"), max_len=24)
         if score:
             fields.append(f"screen_score={score}")
-        industry = _safe_context_value(row.get("industry") or row.get("行业"), max_len=40)
+        industry = _first_clean_value(row, "industry", "行业", max_len=40)
         if industry:
             fields.append(f"industry={industry}")
-        concepts = _safe_context_value(row.get("concepts") or row.get("概念"), max_len=80)
+        concepts = _first_clean_value(row, "concepts", "概念", max_len=80)
         if concepts:
             fields.append(f"concepts={concepts}")
         heat = _safe_context_value(row.get("board_heat_score"), max_len=24)
@@ -309,7 +341,7 @@ def summarize_candidate_identity(df: pd.DataFrame | None, *, limit: int = 30) ->
 
 def summarize_event_profile(event_profile: dict[str, object] | None) -> str:
     """Summarize strategy-level event preferences for the LLM."""
-    if not event_profile:
+    if not isinstance(event_profile, dict) or not event_profile:
         return ""
     lines = ["【策略事件偏好】"]
     field_labels = {
@@ -350,77 +382,83 @@ def _read_context_files(paths: list[str | Path]) -> str:
     return "\n\n".join(chunks)
 
 
-def _read_candidate_context_files(
-    paths: list[str | Path],
-    candidate_df: pd.DataFrame | None,
-) -> str:
-    if not paths or candidate_df is None or candidate_df.empty or "code" not in candidate_df.columns:
-        return ""
-
-    candidate_names, candidate_order = _candidate_maps(candidate_df)
-    candidate_codes = set(candidate_names)
-    chunks: list[tuple[int, int, str]] = []
-    row_position = 0
+def _file_rows(paths: list[str | Path]) -> Iterable[dict[str, object]]:
     for path_like in paths:
         path = Path(path_like)
         if not path.is_file():
             raise FileNotFoundError(f"Candidate context file not found: {path}")
-        rows = _load_candidate_context_rows(path)
-        for row in rows:
-            code = _normalize_code(row.get("code", row.get("代码", "")))
-            item = _format_candidate_context_row(row, candidate_codes, candidate_names)
-            if item:
-                chunks.append((candidate_order.get(code, len(candidate_order)), row_position, item))
-            row_position += 1
-    return "\n".join(item for _, _, item in sorted(chunks))
+        yield from _load_candidate_context_rows(path)
 
 
-def _format_candidate_context_rows(
-    rows: list[dict[str, object]],
+def _candidate_section(
     candidate_df: pd.DataFrame | None,
-) -> str:
-    if not rows or candidate_df is None or candidate_df.empty or "code" not in candidate_df.columns:
-        return ""
-    candidate_names, candidate_order = _candidate_maps(candidate_df)
-    candidate_codes = set(candidate_names)
-    chunks = []
-    for idx, row in enumerate(rows):
+    rows: Iterable[dict[str, object]],
+    *,
+    collected: bool,
+) -> _ContextSection | None:
+    if candidate_df is None or candidate_df.empty or not ({"code", "代码"} & set(candidate_df.columns)):
+        return None
+
+    names, order = _candidate_maps(candidate_df)
+    evidence = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
         code = _normalize_code(row.get("code", row.get("代码", "")))
-        item = _format_candidate_context_row(row, candidate_codes, candidate_names)
-        if item:
-            chunks.append((candidate_order.get(code, len(candidate_order)), idx, item))
-    return "\n".join(item for _, _, item in sorted(chunks))
+        if code not in names:
+            continue
+        fields = {}
+        for column in _CANDIDATE_CONTEXT_COLUMNS:
+            # Read one extra character to detect a cut at the individual field
+            # limit, even when the whole prompt fits without compaction.
+            value = _safe_context_value(row.get(column), max_len=281)
+            if value:
+                fields[column] = _excerpt(column, value, 280)
+        # The collector's automatic summary duplicates source fields and can
+        # itself contain a truncated amount. Keep independently supplied notes.
+        if collected and "source_count" in fields and (summary := fields.get("context_summary")):
+            if any(
+                summary.startswith(_CANDIDATE_CONTEXT_COLUMNS[src] + ":" + fields[src][:80])
+                for src in ("news", "announcement", "fund_flow", "quote") if src in fields
+            ):
+                del fields["context_summary"]
+        if collected and (status := _source_status(row.get("source_status"))):
+            fields["source_status"] = status
+        if not fields:
+            continue
+        name = _first_clean_value(row, "name", "名称") or names[code]
+        evidence.append(_CandidateEvidence(code, name, fields))
+    if not evidence:
+        return None
+    evidence.sort(key=lambda row: order[row.code])
+    header = "【候选抓取线索】" if collected else "【候选外部线索】"
+    return _ContextSection(
+        text=header + "\n" + "\n".join(row.full_line() for row in evidence),
+        kind="candidate_collected_context" if collected else "candidate_external_context",
+        priority=1,
+        # Reserve a short line per collected code, bounded for large pools.
+        min_chars=max(360, min(1200, 80 * len({row.code for row in evidence}))) if collected else 320,
+        # Identity and factor details also appear in the ranker's structured list.
+        weight=8 if collected else 4,
+        evidence=tuple(evidence),
+        pool_size=len(names),
+    )
 
 
 def _candidate_maps(candidate_df: pd.DataFrame) -> tuple[dict[str, str], dict[str, int]]:
+    candidate_df = _dedupe_columns(candidate_df)
     candidate_names: dict[str, str] = {}
     candidate_order: dict[str, int] = {}
     for idx, (_, row) in enumerate(candidate_df.iterrows()):
         code = _normalize_code(row.get("code", row.get("代码", "")))
         if not code:
             continue
-        candidate_names[code] = str(row.get("name", row.get("名称", "")) or "")
+        candidate_names[code] = _safe_context_value(
+            row.get("name") if "name" in row else row.get("名称"),
+            max_len=40,
+        )
         candidate_order.setdefault(code, idx)
     return candidate_names, candidate_order
-
-
-def _format_candidate_context_row(
-    row: dict[str, object],
-    candidate_codes: set[str],
-    candidate_names: dict[str, str],
-) -> str:
-    code = _normalize_code(row.get("code", row.get("代码", "")))
-    if code not in candidate_codes:
-        return ""
-    fields = []
-    for column, label in _CANDIDATE_CONTEXT_COLUMNS.items():
-        value = _safe_context_value(row.get(column))
-        if value:
-            fields.append(f"{label}:{value}")
-    if not fields:
-        return ""
-    name = _safe_context_value(row.get("name") or row.get("名称")) or candidate_names.get(code, "")
-    return f"- {code} {name}: " + "；".join(fields)
 
 
 def _load_candidate_context_rows(path: Path) -> list[dict[str, object]]:
@@ -454,16 +492,53 @@ def _load_candidate_context_rows(path: Path) -> list[dict[str, object]]:
     raise ValueError(f"Unsupported candidate context file format: {path}")
 
 
+_EMPTY_CONTEXT_TOKENS = frozenset(
+    {"nan", "none", "<na>", "na", "n/a", "null", "inf", "-inf", "+inf", "infinity", "-infinity", "+infinity", "nat"}
+)
+
+
+def _normalize_paths(paths: list[str | Path] | str | Path | None) -> list[str | Path]:
+    if paths is None or isinstance(paths, (bool, dict)):
+        return []
+    if isinstance(paths, Path):
+        return [paths] if str(paths).strip() else []
+    if isinstance(paths, str):
+        cleaned = safe_text(paths)
+        return [cleaned] if cleaned else []
+    if not isinstance(paths, (list, tuple, set)):
+        return []
+    out: list[str | Path] = []
+    for item in paths:
+        if isinstance(item, Path):
+            if str(item).strip():
+                out.append(item)
+        elif isinstance(item, str):
+            cleaned = safe_text(item)
+            if cleaned:
+                out.append(cleaned)
+    return out
+
+
+def _first_clean_value(row: object, *keys: str, max_len: int = 280) -> str:
+    for key in keys:
+        val = row.get(key) if hasattr(row, "get") else None
+        cleaned = _safe_context_value(val, max_len=max_len)
+        if cleaned:
+            return cleaned
+    return ""
+
+
 def _safe_context_value(value: object, *, max_len: int = 280) -> str:
     if value is None:
         return ""
     if isinstance(value, float) and finite_float(value) is None:
         return ""
-    if isinstance(value, list):
-        text = ",".join(str(item).strip() for item in value if str(item).strip())
+    if isinstance(value, (list, tuple)):
+        items = [cleaned for item in value if (cleaned := _safe_context_value(item, max_len=max_len))]
+        text = ",".join(items)
     else:
         text = str(value).strip()
-    if not text or text.lower() in {"nan", "none", "<na>", "inf", "-inf", "+inf", "infinity", "-infinity", "+infinity", "nat"}:
+    if not text or text.lower() in _EMPTY_CONTEXT_TOKENS:
         return ""
     return text[:max_len]
 
@@ -497,29 +572,153 @@ def _section(
     )
 
 
+def _fair_limits(sizes: dict[str, int], budget: int) -> dict[str, int]:
+    """Split space equally, reusing short entries' surplus without favoring input order."""
+    limits = {}
+    for key in sorted(sizes, key=lambda key: (sizes[key], key)):
+        take = min(sizes[key], budget // (len(sizes) - len(limits)))
+        limits[key] = take
+        budget -= take
+    return limits
+
+
+def _excerpt(key: str, value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    if key in {"fund_flow", "fundflow", "quote"} and "=" in value:
+        # Never turn part of a money amount or a percentage into a different number.
+        end = value.rfind("，", 0, limit)
+        return value[:end] + "…" if end > 0 else "详情省略"
+    # Prefer whole dated headlines or sentences. Mark any omitted material.
+    prefix = value[:limit - 1]
+    stop = max(prefix.rfind(sep) for sep in (" | ", "。", "；", "！", "？"))
+    return (prefix[:stop + 1] if stop > 0 else prefix).rstrip() + "…"
+
+
+_FIELD_PRIORITY = {
+    "risk": 0, "announcement": 1, "announcements": 1, "news": 2,
+    "fund_flow": 3, "fundflow": 3, "quote": 3,
+    "source_count": 5, "source_confidence": 5, "source_weight_score": 5,
+}
+
+
+def _compact_fields(fields: dict[str, str], space: int) -> dict[str, str]:
+    """Reserve an intelligible excerpt per source before including metadata."""
+    parts = {}
+    if status := fields.pop("source_status", ""):
+        label = "来源状态:" + status
+        if len(label) + 1 <= space:
+            parts["source_status"] = label
+            space -= len(label) + 1
+
+    minimums = {}
+    for key in sorted(fields, key=lambda key: _FIELD_PRIORITY.get(key, 4)):
+        overhead = len(_evidence_label(key)) + 2  # label, colon, separator
+        value = fields[key]
+        floor = min(len(value), 16)
+        if key in {"fund_flow", "fundflow"} and "主力净流入-净额=" in value:
+            # Reserve through the first complete amount, including date and units.
+            end = value.find("，", value.index("主力净流入-净额="))
+            floor = len(value) if end < 0 else end + 1
+        if space - overhead < (floor if minimums else min(floor, 6)):
+            continue
+        minimums[key] = min(floor, space - overhead)
+        space -= overhead + minimums[key]
+    extras = _fair_limits({key: len(fields[key]) - n for key, n in minimums.items()}, space)
+    for key, minimum in minimums.items():
+        value = _excerpt(key, fields[key], minimum + extras[key])
+        parts[key] = f"{_evidence_label(key)}:{value}"
+    return parts
+
+
+def _compact_evidence(section: _ContextSection, limit: int) -> tuple[str, str]:
+    """Keep one budget per code, even when a file contains multiple rows per code."""
+    grouped: dict[str, dict[str, list[str]]] = {}
+    for row in section.evidence:
+        fields = grouped.setdefault(row.code, {})
+        for key, text in row.fields.items():
+            fields.setdefault(key, []).append(" ".join(text.split()))
+
+    header = section.text.split("\n", 1)[0] + "（…为节选，未列信息未知）"
+    remaining = limit - len(header)
+    flagged = {code for code, fields in grouped.items() if "negative_event_flags" in fields}
+    prefixes, details, sizes = {}, {}, {}
+    reserved = 0
+    # Reserve complete flags before distributing space to prose. Tie-break on
+    # code so reversing the initial ranking can't change who gets the last slot.
+    for code in sorted(grouped, key=lambda c: (c not in flagged, c)):
+        fields = {key: " | ".join(dict.fromkeys(values)) for key, values in grouped[code].items()}
+        prefix = f"\n- {code} "
+        if flags := fields.pop("negative_event_flags", ""):
+            prefix += "负面风险:" + flags
+        size = sum(len(_evidence_label(k)) + 2 + len(v) for k, v in fields.items())
+        # An unflagged row must carry at least one label and a short excerpt.
+        minimum = 0 if flags else min(size, 14)
+        if len(prefix) + minimum > remaining - reserved:
+            continue
+        remaining -= len(prefix)
+        reserved += minimum
+        prefixes[code] = prefix
+        details[code] = fields
+        sizes[code] = size
+
+    limits = _fair_limits(sizes, remaining)
+    disclosure_keys = {"announcement", "announcements"}
+    disclosures = sum(bool(disclosure_keys.intersection(fields)) for fields in grouped.values())
+    visible_disclosures = 0
+    lines = []
+    for code in grouped:
+        if code in prefixes:
+            parts = _compact_fields(details[code], limits[code])
+            if not parts and code not in flagged:
+                continue
+            sep = "；" if code in flagged and parts else ""
+            visible_disclosures += bool(disclosure_keys.intersection(parts))
+            lines.append(prefixes[code] + sep + "；".join(parts.values()))
+
+    stats = (
+        f"codes={len(lines)}/{len(grouped)} pool={section.pool_size} "
+        f"flags={len(flagged & prefixes.keys())}/{len(flagged)} announcements={visible_disclosures}/{disclosures}"
+    )
+    return (header + "".join(lines) if lines else ""), stats
+
+
 def _join_bounded_context_sections(
     sections: list[_ContextSection],
     *,
     max_chars: int,
     degradation: list[str] | None,
 ) -> str:
+    effective_max = (
+        4000
+        if isinstance(max_chars, bool) or finite_float(max_chars) is None
+        else max(safe_int(max_chars, default=4000), 0)
+    )
+    if effective_max <= 0:
+        return ""
     sections = [section for section in sections if section.text.strip()]
     combined = "\n\n".join(section.text for section in sections).strip()
     if not combined:
         return ""
-    if len(combined) <= max_chars:
+    if len(combined) <= effective_max:
         return combined
 
     marker_line = f"【上下文降级】{_CONTEXT_TRIM_MARKER} low-priority context trimmed."
-    budget = max(int(max_chars) - len(marker_line) - 2, 0)
+    budget = max(effective_max - len(marker_line) - 2, 0)
     if budget <= 0:
-        return marker_line[:max_chars]
+        return marker_line[:effective_max]
 
     allocations = _allocate_section_budgets(sections, budget)
     chunks: list[str] = []
     trimmed_kinds: list[str] = []
+    evidence_stats = []
     for section, limit in zip(sections, allocations, strict=False):
-        trimmed = _trim_section(section, limit)
+        if section.evidence and len(section.text) > limit:
+            trimmed, stats = _compact_evidence(section, limit)
+            kind = "collected" if section.kind == "candidate_collected_context" else "external"
+            evidence_stats.append(f"{kind} {stats}")
+        else:
+            trimmed = _trim_section(section, limit)
         if trimmed:
             chunks.append(trimmed)
         if len(trimmed) < len(section.text):
@@ -532,10 +731,17 @@ def _join_bounded_context_sections(
             f"【上下文降级】{_CONTEXT_TRIM_MARKER} "
             f"trimmed={trimmed_labels}"
         )
-        result = _append_marker_within_limit(result, marker_line, max_chars=max_chars)
+        if len(result) + 1 + len(marker_line) > effective_max:
+            marker_line = f"【上下文降级】{_CONTEXT_TRIM_MARKER}"
+        result = _append_marker_within_limit(result, marker_line, max_chars=effective_max)
         if degradation is not None:
-            degradation.append(f"LLM context truncated: trimmed={trimmed_labels}")
-    return result[:max_chars]
+            # Keep collected coverage in the public ledger's 140-character preview.
+            summary = " ".join(reversed(evidence_stats))
+            message = f"LLM context truncated: trimmed={trimmed_labels} {summary}".rstrip()
+            if summary and len(message) > 140:
+                message = f"LLM context truncated: {summary} trimmed={trimmed_labels}"
+            degradation.append(message)
+    return result[:effective_max]
 
 
 def _allocate_section_budgets(sections: list[_ContextSection], budget: int) -> list[int]:
@@ -631,19 +837,26 @@ def _append_marker_within_limit(text: str, marker: str, *, max_chars: int) -> st
     return text[:keep].rstrip() + "\n" + marker
 
 
+def _first_row_at(df: pd.DataFrame, idx: object) -> pd.Series:
+    row = df.loc[idx]
+    return row.iloc[0] if isinstance(row, pd.DataFrame) else row
+
+
 def _format_extremes(df: pd.DataFrame, change: pd.Series, *, ascending: bool) -> str:
     columns = [col for col in ("code", "name") if col in df.columns]
     if not columns:
         return ""
     ordered = change.sort_values(ascending=ascending).head(3)
     items = []
-    for idx, pct_val in ordered.items():
+    seen_pos: set[int] = set()
+    for pos, (idx, pct_val) in enumerate(zip(ordered.index, ordered.to_numpy(), strict=False)):
         val = finite_float(pct_val)
-        if val is None:
+        if val is None or pos in seen_pos:
             continue
-        row = df.loc[idx]
-        code = str(row.get("code", ""))
-        name = str(row.get("name", ""))
+        seen_pos.add(pos)
+        row = _first_row_at(df, idx)
+        code = _safe_context_value(row.get("code"), max_len=24)
+        name = _safe_context_value(row.get("name"), max_len=40)
         items.append(f"{code}{name}({val:.2f}%)")
     return ", ".join(items)
 
@@ -655,7 +868,7 @@ def _summarize_label_distribution(df: pd.DataFrame, column: str) -> str:
     for raw in df[column].dropna().astype(str):
         for item in raw.replace("，", ",").replace("、", ",").split(","):
             label = item.strip()
-            if label and label.lower() not in {"nan", "none", "<na>"}:
+            if label and label.lower() not in (_EMPTY_CONTEXT_TOKENS | {"-"}):
                 labels.append(label)
     if not labels:
         return ""
@@ -671,11 +884,14 @@ def _summarize_board_heat(df: pd.DataFrame, *, limit: int = 5) -> str:
         return ""
     limit_n = max(safe_int(limit, default=5), 1)
     items = []
-    for idx in values.sort_values(ascending=False).head(limit_n).index:
-        row = df.loc[idx]
-        code = str(row.get("code", "") or "")
-        name = str(row.get("name", "") or "")
-        label = str(row.get("board_heat_summary", "") or row.get("industry", "") or "")
+    top_series = values.sort_values(ascending=False).head(limit_n)
+    for idx, heat_val in zip(top_series.index, top_series.to_numpy(), strict=False):
+        row = _first_row_at(df, idx)
+        code = _safe_context_value(row.get("code"), max_len=24)
+        name = _safe_context_value(row.get("name"), max_len=40)
+        label = _safe_context_value(row.get("board_heat_summary"), max_len=60) or _safe_context_value(
+            row.get("industry"), max_len=60
+        )
         trend = _safe_context_value(row.get("board_heat_trend_score"), max_len=20)
         persistence = _safe_context_value(row.get("board_heat_persistence_score"), max_len=20)
         cooling = _safe_context_value(row.get("board_heat_cooling_score"), max_len=20)
@@ -685,7 +901,7 @@ def _summarize_board_heat(df: pd.DataFrame, *, limit: int = 5) -> str:
         cooling_text = f",cooling={cooling}" if cooling else ""
         state_text = f",state={state}" if state else ""
         items.append(
-            f"{code}{name}:{float(values.loc[idx]):.1f}"
+            f"{code}{name}:{float(heat_val):.1f}"
             f"{trend_text}{persistence_text}{cooling_text}{state_text}({label[:60]})"
         )
     return "，".join(items)

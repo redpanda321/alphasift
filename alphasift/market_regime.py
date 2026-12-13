@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from alphasift.jsonutil import finite_float, json_safe, safe_int
-from alphasift.normalize import normalize_code
+from alphasift.normalize import normalize_code, safe_bool, safe_text
 from alphasift.pack import DailyPack
 
 _ST_PREFIXES = ("ST", "*ST", "SST", "S*ST")
@@ -79,21 +79,24 @@ class MarketRegimeSnapshot:
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
+        ladder = self.consecutive_board_ladder if isinstance(self.consecutive_board_ladder, dict) else {}
         payload["consecutive_board_ladder"] = {
-            str(k): safe_int(v, default=0) for k, v in self.consecutive_board_ladder.items()
+            str(k): safe_int(v, default=0)
+            for k, v in ladder.items()
+            if not isinstance(k, bool) and k is not None
         }
         return json_safe(payload)
 
 
-def cn_price_limit_pct(code: str, *, is_st: bool = False, name: str = "") -> float:
+def cn_price_limit_pct(code: str, *, is_st: object = False, name: object = "") -> float:
     """Return CN daily price-limit ratio (0.10, 0.20, 0.30, or main-board ST 0.05)."""
-    norm = normalize_code(code, allow_ticker=False) or str(code or "").strip()
+    norm = normalize_code(code, allow_ticker=False) or safe_text(code)
     if norm.startswith(("300", "301", "688", "689")):
         return 0.20
     if norm.startswith(("4", "8", "920")):
         return 0.30
-    upper_name = str(name or "").strip().upper()
-    if is_st or upper_name.startswith(_ST_PREFIXES):
+    upper_name = safe_text(name).upper()
+    if bool(safe_bool(is_st)) or upper_name.startswith(_ST_PREFIXES):
         return 0.05
     return 0.10
 
@@ -104,7 +107,7 @@ def round_cn_tick(values: np.ndarray | float) -> np.ndarray | float:
 
 
 def _normalize_date_str(value: object) -> str | None:
-    if value is None or isinstance(value, bool):
+    if value is None or isinstance(value, bool) or not pd.api.types.is_scalar(value):
         return None
     if isinstance(value, float) and not np.isfinite(value):
         return None
@@ -139,10 +142,10 @@ def _aligned_meta(pack: DailyPack) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             if not code:
                 continue
             name_val = getattr(row, "name", "")
-            name_str = "" if name_val is None or pd.isna(name_val) else str(name_val).strip()
+            name_str = safe_text(name_val)
             name_map[code] = name_str
             is_st_val = getattr(row, "is_st", False)
-            is_st_flag = bool(False if pd.isna(is_st_val) else is_st_val)
+            is_st_flag = bool(safe_bool(is_st_val))
             if name_str.upper().startswith(_ST_PREFIXES):
                 is_st_flag = True
             st_map[code] = is_st_flag
@@ -198,6 +201,8 @@ def compute_limit_masks(
     if end_index is None:
         end_idx = total_dates
     else:
+        if isinstance(end_index, bool):
+            raise TypeError("end_index must be an integer, not bool")
         end_idx = end_index + 1 if end_index >= 0 else total_dates + end_index + 1
         if end_idx <= 0 or end_idx > total_dates:
             raise IndexError(f"end_index {end_index} out of range for {total_dates} sessions")
@@ -284,11 +289,9 @@ def compute_limit_masks(
         streak[t] = np.where(act_t & lu_t, running, 0)
 
     has_real_amount = active & np.isfinite(amt) & (amt > 0)
-    proxy_amount = np.where(
-        has_real_amount,
-        amt,
-        np.where(active & np.isfinite(vol) & (vol > 0), close * vol, np.nan),
-    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        estimated_amt = np.where(active & np.isfinite(vol) & (vol > 0), close * vol, np.nan)
+    proxy_amount = np.where(has_real_amount, amt, estimated_amt)
 
     return {
         "dates": dates,
@@ -418,14 +421,17 @@ def _snapshot_at_index(masks: dict[str, np.ndarray], t: int) -> MarketRegimeSnap
     pc_t = masks["pre_close"][t]
 
     traded_count = int(act.sum())
-    ret_t = np.where(act, close_t / pc_t - 1.0, np.nan)
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        ret_t = np.where(act, close_t / pc_t - 1.0, np.nan)
+        valid_pcts = ret_t[act] * 100.0
     advancing_count = int((act & (close_t > pc_t + 1e-6)).sum())
     declining_count = int((act & (close_t < pc_t - 1e-6)).sum())
     flat_count = max(0, traded_count - advancing_count - declining_count)
     advance_ratio_pct = round((advancing_count / traded_count) * 100.0, 2) if traded_count > 0 else 0.0
-    valid_pcts = ret_t[act] * 100.0
     valid_pcts = valid_pcts[np.isfinite(valid_pcts)]
-    median_return_pct = round(float(np.median(valid_pcts)), 2) if valid_pcts.size > 0 else None
+    median_return_pct = (
+        finite_float(round(float(np.median(valid_pcts)), 2)) if valid_pcts.size > 0 else None
+    )
     return_distribution = {
         "le_neg7": int((valid_pcts <= -7.0).sum()),
         "neg7_neg3": int(((valid_pcts > -7.0) & (valid_pcts <= -3.0)).sum()),
@@ -479,17 +485,18 @@ def _snapshot_at_index(masks: dict[str, np.ndarray], t: int) -> MarketRegimeSnap
         prev_pool = masks["is_limit_up"][t - 1] & non_st & act
         prev_lu_count = int(prev_pool.sum())
         if prev_lu_count > 0:
-            prev_rets = ret_t[prev_pool] * 100.0
-            prev_rets = prev_rets[np.isfinite(prev_rets)]
-            if prev_rets.size > 0:
-                prev_lu_avg_ret = round(float(np.mean(prev_rets)), 2)
-                prev_lu_win_rate = round(float((prev_rets > 0).mean() * 100.0), 2)
-            open_mask = prev_pool & np.isfinite(open_t) & (open_t > 0)
-            if open_mask.any():
-                open_rets = (open_t[open_mask] / pc_t[open_mask] - 1.0) * 100.0
-                open_rets = open_rets[np.isfinite(open_rets)]
-                if open_rets.size > 0:
-                    prev_lu_open_prem = round(float(np.mean(open_rets)), 2)
+            with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+                prev_rets = ret_t[prev_pool] * 100.0
+                prev_rets = prev_rets[np.isfinite(prev_rets)]
+                if prev_rets.size > 0:
+                    prev_lu_avg_ret = finite_float(round(float(np.mean(prev_rets)), 2))
+                    prev_lu_win_rate = round(float((prev_rets > 0).mean() * 100.0), 2)
+                open_mask = prev_pool & np.isfinite(open_t) & (open_t > 0)
+                if open_mask.any():
+                    open_rets = (open_t[open_mask] / pc_t[open_mask] - 1.0) * 100.0
+                    open_rets = open_rets[np.isfinite(open_rets)]
+                    if open_rets.size > 0:
+                        prev_lu_open_prem = finite_float(round(float(np.mean(open_rets)), 2))
             prev_lu_promoted = int((prev_pool & lu_non_st).sum())
             prev_lu_promo_rate = round((prev_lu_promoted / prev_lu_count) * 100.0, 2)
 
@@ -497,7 +504,10 @@ def _snapshot_at_index(masks: dict[str, np.ndarray], t: int) -> MarketRegimeSnap
     amount_is_proxy = real_amt_cnt < int(0.8 * max(1, traded_count))
     amt_t = masks["proxy_amount"][t]
     valid_amt = act & np.isfinite(amt_t) & (amt_t > 0)
-    total_amount_yi = round(float(amt_t[valid_amt].sum() / 1e8), 2) if valid_amt.any() else None
+    with np.errstate(over="ignore", invalid="ignore"):
+        total_amount_yi = (
+            finite_float(round(float(amt_t[valid_amt].sum() / 1e8), 2)) if valid_amt.any() else None
+        )
 
     stage, stage_label, reasons = classify_regime_stage(
         advance_ratio_pct=advance_ratio_pct,
@@ -571,7 +581,10 @@ def compute_market_regime(
             raise ValueError(f"trade_date {trade_date!r} not found in DailyPack ({dates[0]}..{dates[-1]})")
         idx = dates.index(norm_day)
     else:
-        idx = as_of_index if as_of_index >= 0 else len(dates) + as_of_index
+        if isinstance(as_of_index, bool) or not isinstance(as_of_index, (int, np.integer)):
+            raise TypeError("as_of_index must be an integer, not bool or non-integer")
+        raw_idx = int(as_of_index)
+        idx = raw_idx if raw_idx >= 0 else len(dates) + raw_idx
         if idx < 0 or idx >= len(dates):
             raise IndexError(f"as_of_index {as_of_index} out of range for {len(dates)} sessions")
 

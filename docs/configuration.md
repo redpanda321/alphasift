@@ -18,7 +18,7 @@ alphasift screen dual_low --no-llm
 
 ```env
 GEMINI_API_KEY=...
-LITELLM_MODEL=gemini/gemini-3.8-flash
+LLM_MODEL=gemini/gemini-3.8-flash
 ```
 
 使用 Tushare 兜底数据源时，填入：
@@ -31,14 +31,13 @@ TUSHARE_TOKEN=...
 
 | 变量 | 必须 | 说明 | 默认值 |
 |------|------|------|--------|
-| `LITELLM_MODEL` | 推荐 | 主模型，兼容 daily_stock_analysis，格式 `provider/model` | `gemini/gemini-3.8-flash` |
-| `LITELLM_FALLBACK_MODELS` | 否 | 备选模型，逗号分隔 | 默认主模型时为 `gemini/gemini-4-hydrogen` |
+| `LLM_MODEL` | 推荐 | 主模型，格式 `provider/model` | `gemini/gemini-3.8-flash` |
+| `LLM_FALLBACK_MODELS` | 否 | 备选模型，逗号分隔 | 默认主模型时为 `gemini/gemini-4-hydrogen` |
 | `LLM_CHANNELS` | 否 | 多渠道配置，配合 `LLM_{NAME}_*` 使用 | - |
-| `GEMINI_API_KEY` / `GEMINI_API_KEYS` / `OPENAI_API_KEY` / `DEEPSEEK_API_KEY` | LLM 排序时至少一种 | 供应商 API Key，兼容 daily_stock_analysis 配置 | - |
+| `GEMINI_API_KEY` / `GEMINI_API_KEYS` / `OPENAI_API_KEY` / `DEEPSEEK_API_KEY` | LLM 排序时至少一种 | 供应商 API Key | - |
 | `OPENAI_BASE_URL` / `OLLAMA_API_BASE` | 否 | OpenAI 兼容接口或 Ollama 地址 | - |
-| `LLM_API_KEY` | 否 | 旧版兼容 API Key，会优先覆盖供应商 key | - |
-| `LLM_MODEL` | 否 | 旧版兼容模型名；`LITELLM_MODEL` 优先 | `gemini/gemini-3.8-flash` |
-| `LLM_BASE_URL` | 否 | 旧版兼容自定义 API 地址 | - |
+| `LLM_API_KEY` | 否 | 显式 API Key，会优先覆盖供应商 key | - |
+| `LLM_BASE_URL` | 否 | 显式自定义 API 地址 | - |
 | `LLM_CONTEXT` | 否 | 传给 LLM 的市场、新闻或主题上下文 | - |
 | `LLM_TEMPERATURE` | 否 | LLM 排序温度，默认偏确定性 | `0.2` |
 | `LLM_JSON_MODE` | 否 | 是否请求 JSON response_format，不支持时自动降级 | `true` |
@@ -55,7 +54,8 @@ TUSHARE_TOKEN=...
 | `LLM_CANDIDATE_CONTEXT_MAX_CANDIDATES` | 否 | 候选级上下文最多抓取前 N 只 | `8` |
 | `LLM_CANDIDATE_CONTEXT_PROVIDERS` | 否 | 候选级抓取来源，逗号分隔：`news,fund_flow,announcement,quote` | `news,fund_flow,announcement,quote` |
 | `LLM_CANDIDATE_CONTEXT_CACHE_ENABLED` | 否 | 是否缓存候选级抓取上下文 | `true` |
-| `LLM_CANDIDATE_CONTEXT_CACHE_TTL_HOURS` | 否 | 候选上下文缓存有效小时数 | `24` |
+| `LLM_CANDIDATE_CONTEXT_CACHE_TTL_HOURS` | 否 | 候选上下文最长缓存小时数，按北京时间跨日失效 | `24` |
+| `LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK` | 否 | 收盘后按需用 Tushare `moneyflow_dc` 补充个股资金流 | `false` |
 | `INDUSTRY_MAP_FILES` | 否 | 本地 code->industry/concepts/board_heat 映射 CSV/JSON/JSONL，逗号分隔 | - |
 | `INDUSTRY_PROVIDER` | 否 | 可选行业、概念、板块热度 provider，如 `akshare`；默认关闭 | `none` |
 | `INDUSTRY_AUTO_BACKFILL` | 否 | A 股快照缺少行业字段时，自动用东财行业映射补全（本地缓存 7 天），让组合分散度控制能够生效 | `true` |
@@ -99,7 +99,7 @@ TUSHARE_TOKEN=...
 
 ## OpenAI 兼容网关与渠道配置
 
-AlphaSift 无需安装 `litellm`，直接通过轻量 `requests` 客户端调用 OpenAI 兼容 `/chat/completions`，并兼容 `daily_stock_analysis` 的环境变量命名习惯（主模型按 `LITELLM_MODEL > LLM_MODEL > AGENT_LITELLM_MODEL > 首个渠道模型 > 供应商默认模型` 解析；`LLM_API_KEY` 与 `LLM_BASE_URL` 优先于主模型默认网关）：
+AlphaSift 直接通过轻量 `requests` 客户端调用 OpenAI 兼容 `/chat/completions`（无外部 LLM SDK 依赖），主模型按 `LLM_MODEL > 首个渠道模型 > 供应商默认模型` 解析；`LLM_API_KEY` 与 `LLM_BASE_URL` 优先于主模型默认网关：
 
 | 前缀 | 默认 Base URL | 密钥变量 |
 |---|---|---|
@@ -114,7 +114,7 @@ AlphaSift 无需安装 `litellm`，直接通过轻量 `requests` 客户端调用
 | `moonshot` | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` |
 | `aihubmix` | `https://aihubmix.com/v1` | `AIHUBMIX_KEY` / `AIHUBMIX_API_KEY` |
 
-如果旧配置曾使用 `LITELLM_CONFIG` 或原生非 OpenAI 渠道协议，请删除 `LITELLM_CONFIG` 并迁移为 `LLM_CHANNELS`：
+如需配置多渠道与主备回退模型，请使用 `LLM_CHANNELS`：
 
 ```env
 LLM_CHANNELS=primary,backup
@@ -168,6 +168,24 @@ tushare -> em_datacenter -> sina -> efinance -> akshare_em
 | 全市场快照 | 有 token: `tushare,em_datacenter,sina,efinance,akshare_em`；无 token: `em_datacenter,sina,efinance,akshare_em` | 价格、涨跌幅、成交额、市值、PE/PB、换手率 |
 | 候选级上下文 | `news,fund_flow,announcement,quote` | 新闻、资金流、公告、腾讯行情估值/换手率 |
 | 失败降级 | source health 熔断 + daily history cache + snapshot last-good cache | stale/fallback/source_errors 元数据 |
+
+### 候选情报缓存与资金流
+
+同一缓存目录下，各策略按股票代码、来源及请求条数复用成功数据。有效期取设置的 TTL 和北京时间当天剩余时间中的较短者。空结果和错误最多缓存 5 分钟，之后再次运行时仅补采缺失或已过期的来源。补采不延长其他来源的有效期。资金流单次等待上限为 6 秒，限流或超时会触发进程内 5 分钟冷却，已有有效缓存仍可用。
+
+有可用数据的候选行会带上 `source_status`。各来源分别记录 `ok`（有数据）、`empty`（无可用结果）、`error`（请求异常或日期不符）、`cooldown`（冷却跳过）或 `fallback`（采用备用资金流）。空结果不能证明没有公告，也不能当作资金净流入为零。每次收集都会按实际可用的来源重新计算置信度、策略权重分和事件风险标签。
+
+如需开启可选备用源，先确认已配置 `TUSHARE_FLOW_TOKEN`（优先使用）、`TUSHARE_TOKEN` 或 `TUSHARE_API_TOKEN`，并具备 [Tushare 个股资金流向（DC）权限](https://tushare.pro/document/2?doc_id=349)。以下配置会启用候选采集和备用源。
+
+```dotenv
+LLM_CANDIDATE_CONTEXT_ENABLED=true
+LLM_CANDIDATE_CONTEXT_PROVIDERS=news,announcement,fund_flow
+LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK=true
+```
+
+GitHub Actions 用户可在仓库 Variables 中设置 `LLM_CANDIDATE_CONTEXT_TUSHARE_FALLBACK=true`，并在 Secrets 中单独配置 `TUSHARE_FLOW_TOKEN`。跟踪工作流只在启用该选项的亚洲盘筛选步骤读取此密钥，不改变快照行情源的优先级。
+
+仅当主来源缺失且 A 股当日收盘已结算时才尝试补充。每个进程每天最多通过[官方 HTTPS 接口](https://tushare.pro/document/1?doc_id=130)发起一次整日查询，失败当日不再重试，重启进程后计数重新开始。使用自定义 Tushare 网关时停用该补充，避免把网关凭证发送到其他主机。整批结果只保存在进程内存中。仅采用匹配当日、股票代码和交易所的记录，候选行情日期或指定的 `TUSHARE_TRADE_DATE` 也须与当日一致。补充内容标明来源、日期、主力净流入额（万元）和可用的净占比（%）。原始限流告警仍会保留。
 
 ### A 股离线日线包
 

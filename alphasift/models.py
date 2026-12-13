@@ -276,6 +276,7 @@ class ScreenResult:
     snapshot_retrieved_at: str = ""
     expected_daily_session: str = ""
     freshness_policy: str = ""
+    risk_control: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.track:

@@ -596,6 +596,69 @@ def test_fetch_us_snapshot_scrubs_nan_inf_volumes_and_failing_fast_info(monkeypa
     assert row["name"] == "AAPL"
 
 
+def test_fetch_us_snapshot_and_daily_history_guard_malformed_inputs(monkeypatch):
+    import sys
+    import types
+
+    closes = [100.0, 101.0, 102.0]
+    multi_cols = pd.MultiIndex.from_tuples(
+        [("Close", "AAPL"), ("Volume", "AAPL")],
+    )  # unnamed MultiIndex levels
+    hist_df = pd.DataFrame(
+        {
+            ("Close", "AAPL"): closes,
+            ("Volume", "AAPL"): [500_000, 600_000, 700_000],
+        },
+        index=pd.date_range("2026-05-18", periods=3),
+    )
+    hist_df.columns = multi_cols
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.fast_info = types.SimpleNamespace(market_cap=1e11, shares=1e9)
+            self.info = {
+                "trailingPE": 25.0,
+                "priceToBook": 5.0,
+                "industry": float("nan"),
+                "shortName": "N/A",
+            }
+
+    fake_yf = types.ModuleType("yfinance")
+    fake_yf.download = lambda *args, **kwargs: hist_df
+    fake_yf.Ticker = FakeTicker
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+    from alphasift.snapshot_us import fetch_daily_history_yfinance, fetch_us_snapshot
+
+    # Bare string tickers + zero/bool max_workers + unnamed MultiIndex + NaN/N/A info fields
+    df = fetch_us_snapshot("aapl, ", max_workers=0)
+    assert list(df["code"]) == ["AAPL"]
+    assert df.iloc[0]["industry"] == ""
+    assert df.iloc[0]["name"] == "AAPL"
+
+    # Empty ticker list or None download raises clean RuntimeError rather than AttributeError
+    with pytest.raises(RuntimeError):
+        fetch_us_snapshot(["", "nan"])
+    fake_yf.download = lambda *args, **kwargs: None
+    with pytest.raises(RuntimeError):
+        fetch_us_snapshot(["AAPL"])
+
+    # Daily history scrubs +/-Inf & non-positive closes and guards bool lookback_days
+    raw_daily = pd.DataFrame(
+        {
+            "Open": [10.0, 11.0, 12.0],
+            "High": [10.5, 11.5, float("inf")],
+            "Low": [9.5, 10.5, 11.5],
+            "Close": [10.0, -5.0, float("inf")],
+            "Volume": [100, 200, 300],
+        },
+        index=pd.date_range("2026-05-18", periods=3),
+    )
+    fake_yf.download = lambda *args, **kwargs: raw_daily
+    cleaned = fetch_daily_history_yfinance("AAPL", lookback_days=True)  # type: ignore[arg-type]
+    assert list(cleaned["收盘"]) == [10.0]
+
+
 def test_fetch_sina_stops_when_snapshot_budget_is_spent(monkeypatch):
     import alphasift.snapshot as snapshot_module
 
@@ -829,3 +892,150 @@ def test_snapshot_health_and_persisted_health_scrub_nonfinite_and_bool(tmp_path)
         json.dumps(json.loads(health_path.read_text(encoding="utf-8")), allow_nan=False)
     finally:
         _SOURCE_HEALTH.clear()
+
+
+def test_snapshot_guards_scalar_sources_bool_blank_paths_nonfinite_prices_and_malformed_em(
+    monkeypatch, tmp_path
+):
+    from alphasift.snapshot import (
+        _fetch_em_datacenter,
+        _load_persisted_source_health,
+        _normalize,
+        _read_last_good_snapshot,
+        _save_persisted_source_health,
+        _write_last_good_snapshot,
+        fetch_snapshot_with_fallback,
+        market_snapshot_cache_path,
+    )
+
+    # Blank and bool paths are ignored cleanly without touching "." or raising TypeError.
+    assert market_snapshot_cache_path("", "us") is None
+    assert market_snapshot_cache_path("   ", "us") is None
+    assert market_snapshot_cache_path(True, "us") is None  # type: ignore[arg-type]
+    assert _load_persisted_source_health("") == {}
+    assert _load_persisted_source_health(True) == {}  # type: ignore[arg-type]
+    _save_persisted_source_health("", {"sina": {"failures": 1}})
+    _save_persisted_source_health(True, {"sina": {"failures": 1}})  # type: ignore[arg-type]
+    assert _read_last_good_snapshot("", required_columns=[], source_errors=[]) is None
+    assert _read_last_good_snapshot(True, required_columns=[], source_errors=[]) is None  # type: ignore[arg-type]
+    _write_last_good_snapshot("", pd.DataFrame([{"code": "000001", "price": 10.0}]))
+    _write_last_good_snapshot(True, pd.DataFrame([{"code": "000001", "price": 10.0}]))  # type: ignore[arg-type]
+
+    # Duplicate mapped columns and non-finite (inf) prices are cleaned cleanly.
+    dup_df = pd.DataFrame([
+        {"代码": "000001", "名称": "平安", "最新价": float("inf"), "price": 99.0, "日期": "2026-11-28"},
+        {"代码": "000002", "名称": "万科", "最新价": "12.5", "price": 88.0, "日期": "2026-11-29"},
+    ])
+    normalized = _normalize(dup_df, source="akshare_em")
+    assert normalized["code"].tolist() == ["000002"]
+    assert normalized["price"].tolist() == [12.5]
+    assert normalized.attrs["quote_date"] == "2026-11-29"
+
+    monkeypatch.setattr("alphasift.snapshot.fetch_cn_snapshot", lambda src: normalized if src == "sina" else (_ for _ in ()).throw(RuntimeError("bad")))
+    res = fetch_snapshot_with_fallback(
+        sources="sina, unknown",  # type: ignore[arg-type]
+        required_columns="code, price",  # type: ignore[arg-type]
+        fallback_snapshot_path="",
+        source_health_path=True,  # type: ignore[arg-type]
+    )
+    assert res["code"].tolist() == ["000002"]
+
+    bad_cache = tmp_path / "bad_cache.json"
+    bad_cache.write_text("[]", encoding="utf-8")
+    cache_errs: list[str] = []
+    assert (
+        _read_last_good_snapshot(
+            bad_cache,
+            required_columns="code",  # type: ignore[arg-type]
+            source_errors=cache_errs,
+            max_age_hours=float("nan"),
+        )
+        is None
+    )
+    assert any("malformed cache payload" in err for err in cache_errs)
+
+    class _MalformedEmResp:
+        def json(self):
+            return ["unexpected-list"]
+
+    monkeypatch.setattr("alphasift.snapshot._eastmoney_get", lambda *a, **kw: _MalformedEmResp())
+    with pytest.raises(RuntimeError, match="malformed payload"):
+        _fetch_em_datacenter()
+
+    class _BadCountEmResp:
+        def json(self):
+            return {
+                "success": True,
+                "result": {
+                    "count": "not-an-int",
+                    "data": [
+                        {"SECURITY_CODE": "000001", "SECURITY_NAME_ABBR": "平安", "NEW_PRICE": 10.5}
+                    ],
+                },
+            }
+
+    monkeypatch.setattr("alphasift.snapshot._eastmoney_get", lambda *a, **kw: _BadCountEmResp())
+    em_df = _fetch_em_datacenter()
+    assert em_df["code"].tolist() == ["000001"]
+
+
+def test_snapshot_us_guards_universe_price_ticker_multiindex_bool_closes_and_dup_cols(monkeypatch):
+    import sys
+    import types
+    from alphasift.snapshot_us import fetch_daily_history_yfinance, fetch_us_snapshot, fetch_us_universe
+
+    monkeypatch.setenv("ALPHASIFT_US_TICKERS", " aapl, N/A, -, AAPL, msft ")
+    assert fetch_us_universe(" env ") == ["AAPL", "MSFT"]
+    monkeypatch.setattr("alphasift.snapshot_us._fetch_yahoo_screen_quotes", lambda: [{"symbol": "AAPL"}, {"symbol": "MSFT"}])
+    assert fetch_us_universe(None) == ["AAPL", "MSFT"]  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Unknown US universe source"):
+        fetch_us_universe(True)  # type: ignore[arg-type]
+
+    # Multi-ticker download with (Price, Ticker) MultiIndex and boolean Close row
+    multi_df = pd.DataFrame(
+        {
+            ("Close", "AAPL"): [100.0, 102.0, True],
+            ("Volume", "AAPL"): [500_000, 600_000, 700_000],
+            ("Close", "MSFT"): [True, True, False],
+            ("Volume", "MSFT"): [100_000, 100_000, 100_000],
+        },
+        index=pd.date_range("2026-05-18", periods=3),
+    )
+    multi_df.columns = pd.MultiIndex.from_tuples(multi_df.columns, names=["Price", "Ticker"])
+
+    class FakeTicker:
+        def __init__(self, ticker):
+            self.fast_info = types.SimpleNamespace(market_cap=1e11, shares=1e9)
+            self.info = {"trailingPE": 25.0, "priceToBook": 5.0, "industry": "Tech", "shortName": ticker}
+
+    fake_yf = types.ModuleType("yfinance")
+    fake_yf.download = lambda *args, **kwargs: multi_df
+    fake_yf.Ticker = FakeTicker
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+    snap = fetch_us_snapshot(["AAPL", "MSFT"])
+    assert list(snap["code"]) == ["AAPL"]
+    # True in last Close slot must be filtered out rather than yielding price=1.0
+    assert float(snap.iloc[0]["price"]) == 102.0
+
+    # Duplicate Close columns + bool Close row + whitespace ticker in fetch_daily_history_yfinance
+    dup_hist = pd.concat(
+        [
+            pd.DataFrame(
+                {"Open": [10.0, 11.0], "High": [10.5, 11.5], "Low": [9.5, 10.5], "Close": [10.0, True], "Volume": [100, 200]},
+                index=pd.date_range("2026-05-18", periods=2),
+            ),
+            pd.DataFrame({"Close": [999.0, 999.0]}, index=pd.date_range("2026-05-18", periods=2)),
+        ],
+        axis=1,
+    )
+    seen_downloads: list[object] = []
+    fake_yf.download = lambda ticker, *args, **kwargs: seen_downloads.append(ticker) or dup_hist
+    daily_df = fetch_daily_history_yfinance(" aapl ")
+    assert seen_downloads == ["AAPL"]
+    assert list(daily_df["收盘"]) == [10.0]
+
+    for bad_ticker in ("", "N/A", True):
+        with pytest.raises(RuntimeError, match="Invalid US ticker"):
+            fetch_daily_history_yfinance(bad_ticker)  # type: ignore[arg-type]
+
