@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 
 from alphasift.config import Config
-from alphasift.freshness import latest_completed_session
+from alphasift.freshness import latest_completed_session, set_cn_session_resolver
 from alphasift.lifecycle import compute_lifecycle_features, enrich_lifecycle_features
 from alphasift.pipeline import screen
 
@@ -21,6 +21,29 @@ from alphasift.pipeline import screen
 )
 def test_exchange_session_holidays_and_early_close(market, now, expected):
     assert latest_completed_session(market, now) == expected
+
+
+def test_a_host_calendar_answers_for_cn_only_until_it_is_removed():
+    asked = []
+
+    def resolver(instant):
+        asked.append(instant.isoformat())
+        if instant.year == 2028:
+            raise RuntimeError("no table")
+        return "2027-01-04"
+
+    set_cn_session_resolver(resolver)
+    try:
+        assert latest_completed_session("cn", "2027-01-04T18:00:00+08:00") == "2027-01-04"
+        assert latest_completed_session("us", "2026-09-04T21:00:00Z") == "2026-09-04"
+        assert asked == ["2027-01-04T10:00:00+00:00"]
+        with pytest.raises(RuntimeError, match="no table"):  # no fallback to the library
+            latest_completed_session("cn", "2028-01-04T18:00:00+08:00")
+        with pytest.raises(ValueError):
+            latest_completed_session("cn", "2027-01-04 18:00")
+    finally:
+        set_cn_session_resolver(None)
+    assert latest_completed_session("cn", "2026-09-04T08:00:00Z") == "2026-09-04"
 
 
 def history():
