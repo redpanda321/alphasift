@@ -15,10 +15,23 @@ from pathlib import Path
 
 import pandas as pd
 
+from alphasift.bars import resample_bars
 from alphasift.daily import _normalize_daily_history, cn_code_to_yfinance_symbol
-from alphasift.lifecycle import compute_lifecycle_features, _pivots, _select_slow_cycle_frame
+from alphasift.lifecycle import (
+    _pivots,
+    _select_slow_cycle_frame,
+    compute_lifecycle_features,
+    may_be_a,
+)
 from alphasift.lifecycle_contract import FALLBACK_WINDOW_YEARS, STAGES, strategy_contract
 from alphasift.jsonutil import atomic_write_strict_json, dumps_strict_json
+
+
+def _was_a(prefix: pd.DataFrame) -> bool:
+    """Whether an A was identifiable on the last day of ``prefix``."""
+    return may_be_a(prefix) and compute_lifecycle_features(
+        prefix, profile={"lookback_days": 0}
+    )["a_eligible"]
 
 
 def classify_window(history: pd.DataFrame, *, min_history_days: int | None = None) -> dict:
@@ -30,23 +43,12 @@ def classify_window(history: pd.DataFrame, *, min_history_days: int | None = Non
     c = df.close
     price = float(c.iloc[-1])
     dates = pd.to_datetime(df.date)
-    weekly = (
-        df.assign(date=dates)
-        .set_index("date")
-        .resample("W-FRI")
-        .agg({"high": "max", "low": "min", "close": "last"})
-        .dropna()
-    )
+    by_date = df.assign(date=dates).set_index("date")
+    weekly = resample_bars(by_date, "W-FRI", {"high": "max", "low": "min", "close": "last"}).dropna()
     weekly = weekly[weekly.index <= dates.iloc[-1]]
     highs, _ = _pivots(weekly.high, 4)
     _, lows = _pivots(weekly.low, 4)
-    monthly = (
-        df.assign(date=dates)
-        .set_index("date")
-        .resample("ME")
-        .agg({"high": "max", "low": "min", "close": "last"})
-        .dropna()
-    )
+    monthly = resample_bars(by_date, "ME", {"high": "max", "low": "min", "close": "last"}).dropna()
     slow = _select_slow_cycle_frame(df.assign(_date=dates), weekly, {"lookback_days": 0, "monthly_min_bars": 24, "weekly_min_bars": 52})
     month_position = slow["position"]
     month_ma6 = slow["fast_ma"]
@@ -231,8 +233,7 @@ def classify_window(history: pd.DataFrame, *, min_history_days: int | None = Non
         prefix = df[dates <= low_date]
         if len(prefix) < 504:
             continue
-        anchor = compute_lifecycle_features(prefix, profile={"lookback_days": 0})
-        if not anchor["a_eligible"] or len(rally_highs) != 1:
+        if not _was_a(prefix):
             continue
         peak_date, peak = rally_highs[0]
         pullback = (1 - price / peak) * 100
@@ -276,8 +277,7 @@ def classify_window(history: pd.DataFrame, *, min_history_days: int | None = Non
         prefix = df[dates <= low_date]
         if len(prefix) < 504:
             continue
-        anchor = compute_lifecycle_features(prefix, profile={"lookback_days": 0})
-        if not anchor["a_eligible"]:
+        if not _was_a(prefix):
             continue
         peak1_date, peak1 = rally_highs[0]
         peak2_date, peak2 = rally_highs[1]
