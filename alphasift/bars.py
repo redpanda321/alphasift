@@ -13,7 +13,7 @@ def resample_bars(frame: pd.DataFrame, rule: str, how: dict[str, str]) -> pd.Dat
     """
     days = frame.index.normalize()
     if rule == "W-FRI":
-        labels = days + pd.to_timedelta((4 - days.weekday) % 7, unit="D")
+        labels = days + pd.to_timedelta((4 - days.day_of_week) % 7, unit="D")
     elif rule == "ME":
         labels = days + pd.offsets.MonthEnd(0)
     else:
