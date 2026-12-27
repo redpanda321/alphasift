@@ -12,8 +12,11 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 
+import numpy as np
 import pandas as pd
+from numpy.lib.stride_tricks import sliding_window_view
 
+from alphasift.bars import resample_bars
 from alphasift.daily import (
     _normalize_daily_history,
     cn_code_to_yfinance_symbol,
@@ -242,12 +245,9 @@ def _select_slow_cycle_frame(
     bars.  When fewer than two years of month bars are present, weekly bars
     are the only sufficiently granular fallback.
     """
-    monthly = (
-        df.set_index("_date")
-        .resample("ME")
-        .agg({"high": "max", "low": "min", "close": "last"})
-        .dropna()
-    )
+    monthly = resample_bars(
+        df.set_index("_date"), "ME", {"high": "max", "low": "min", "close": "last"}
+    ).dropna()
     min_months = int(cfg["monthly_min_bars"])
     if len(monthly) >= min_months:
         bars = monthly
@@ -366,12 +366,9 @@ def compute_lifecycle_features(
     )
     stabilized = bool(current >= float(close.tail(10).min()) * 1.02 or current >= ma20)
 
-    weekly = (
-        df.set_index("_date")
-        .resample("W-FRI")
-        .agg({"high": "max", "low": "min", "close": "last"})
-        .dropna()
-    )
+    weekly = resample_bars(
+        df.set_index("_date"), "W-FRI", {"high": "max", "low": "min", "close": "last"}
+    ).dropna()
     # Never use the uncompleted calendar week to confirm a pivot.
     weekly = weekly[weekly.index <= df["_date"].iloc[-1]]
     slow = _select_slow_cycle_frame(df, weekly, cfg)
@@ -384,11 +381,7 @@ def compute_lifecycle_features(
     lower_low_count = _descending_count([v for _, v in post_lows])
     bottom_divergence = _bottom_divergence(close, rsi)
 
-    flush20 = float(close.pct_change(20).tail(60).min() * 100)
-    flush60 = float(close.pct_change(60).tail(60).min() * 100)
-    panic = flush20 <= float(cfg["panic_20d_pct"]) or flush60 <= float(
-        cfg["panic_60d_pct"]
-    )
+    flush20, flush60, panic = _flush(close, cfg)
     acceleration = ret20 < min(-8.0, ret60 / 3.0) or ret60 < -20.0
     vol_panic_ratio, vol_base_ratio, vol_rebound_ratio = _volume_structure(
         volume, close
@@ -574,24 +567,48 @@ def compute_lifecycle_features(
     }
 
 
+def _flush(close: pd.Series, cfg: dict) -> tuple[float, float, bool]:
+    """Worst recent 20- and 60-session declines, and whether either is a panic."""
+    flush20 = float(close.pct_change(20).tail(60).min() * 100)
+    flush60 = float(close.pct_change(60).tail(60).min() * 100)
+    panic = flush20 <= float(cfg["panic_20d_pct"]) or flush60 <= float(
+        cfg["panic_60d_pct"]
+    )
+    return flush20, flush60, panic
+
+
+def may_be_a(df: pd.DataFrame) -> bool:
+    """False when ``compute_lifecycle_features(df)`` cannot report ``a_eligible``.
+
+    These are some of its necessary conditions, cheap enough to skip the full
+    computation for most historical anchors. ``df`` must already be normalized.
+    """
+    cfg = DEFAULT_PROFILE
+    close = df["close"]
+    current = float(close.iloc[-1])
+    if _pct(current, float(df["low"].tail(252).min())) > float(cfg["near_52w_low_pct"]) * 2:
+        return False
+    if _pct(current, float(df["low"].tail(756).min())) > 35:
+        return False
+    return _flush(close, cfg)[2]
+
+
 def _pivots(series: pd.Series, window: int):
-    highs, lows = [], []
     values = series.to_numpy()
-    for i in range(window, len(values) - window):
-        block = values[i - window : i + window + 1]
-        if (
-            values[i] == block.max()
-            and values[i] > values[i - 1]
-            and values[i] >= values[i + 1]
-        ):
-            highs.append((series.index[i], float(values[i])))
-        if (
-            values[i] == block.min()
-            and values[i] < values[i - 1]
-            and values[i] <= values[i + 1]
-        ):
-            lows.append((series.index[i], float(values[i])))
-    return highs, lows
+    if len(values) < 2 * window + 1:
+        return [], []
+    blocks = sliding_window_view(values, 2 * window + 1)
+    middle = values[window:-window]
+    before = values[window - 1 : -window - 1]
+    after = values[window + 1 : len(values) - window + 1]
+    index = series.index
+    return tuple(
+        [(index[i], float(values[i])) for i in np.flatnonzero(found) + window]
+        for found in (
+            (middle == blocks.max(axis=1)) & (middle > before) & (middle >= after),
+            (middle == blocks.min(axis=1)) & (middle < before) & (middle <= after),
+        )
+    )
 
 
 def _descending_count(values: list[float], tolerance: float = 0.02) -> int:
@@ -605,10 +622,11 @@ def _descending_count(values: list[float], tolerance: float = 0.02) -> int:
 
 def _bottom_divergence(close: pd.Series, rsi: pd.Series) -> bool:
     recent = close.tail(160)
-    lows = []
-    for i in range(5, len(recent) - 5):
-        if recent.iloc[i] == recent.iloc[i - 5 : i + 6].min():
-            lows.append(recent.index[i])
+    values = recent.to_numpy(dtype=float)
+    if len(values) < 11:
+        return False
+    # fmin skips missing closes, as Series.min does.
+    lows = recent.index[5:-5][values[5:-5] == np.fmin.reduce(sliding_window_view(values, 11), axis=1)]
     if len(lows) < 2:
         return False
     i1, i2 = lows[-2], lows[-1]

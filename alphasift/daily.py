@@ -1010,6 +1010,17 @@ def _clean_numeric_series(series: pd.Series) -> pd.Series:
     )
 
 
+def _in_date_order(dates: pd.Series) -> bool:
+    """True when sorting by ``str(date)`` is already known to change nothing."""
+    values = dates.to_numpy()
+    if values.dtype.kind != "M" and not (len(values) and isinstance(values[0], (str, date))):
+        return False
+    try:
+        return bool((values[1:] > values[:-1]).all())
+    except TypeError:  # missing or mixed values
+        return False
+
+
 def _normalize_daily_history(hist: pd.DataFrame) -> pd.DataFrame:
     if hist is None or not isinstance(hist, pd.DataFrame) or hist.empty:
         raise RuntimeError("daily history is empty")
@@ -1025,7 +1036,7 @@ def _normalize_daily_history(hist: pd.DataFrame) -> pd.DataFrame:
     df = hist.rename(columns=rename_map).copy()
     if df.columns.has_duplicates:
         df = df.loc[:, ~df.columns.duplicated(keep="first")].copy()
-    if "date" in df.columns:
+    if "date" in df.columns and not _in_date_order(df["date"]):
         sort_key = df["date"].map(lambda val: "" if pd.isna(val) else str(val))
         df = df.assign(_daily_sort_date=sort_key).sort_values("_daily_sort_date").drop(columns=["_daily_sort_date"])
     if "close" not in df.columns:
